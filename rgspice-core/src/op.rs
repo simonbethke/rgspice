@@ -51,8 +51,8 @@ pub fn simulate_collect(input: &str) -> std::result::Result<SimulationResult, Ve
 
 /// The post-parse pipeline shared by [`simulate`] and [`simulate_collect`]:
 /// the `.op`/reference checks, the solve (S1 direct or S2 nonlinear), and
-/// the waveform report.
-fn solve(circuit: &Circuit) -> Result<SimulationResult> {
+/// the waveform report. Crate-visible for the R18 bench harness.
+pub(crate) fn solve(circuit: &Circuit) -> Result<SimulationResult> {
     if !circuit.has_op {
         return Err(Error::new(
             "no analysis specified — stage S1 supports only '.op'",

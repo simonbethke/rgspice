@@ -72,7 +72,10 @@ rgspice-sim = { git = "https://github.com/simonbethke/rgspice" }
 ```
 
 - Depend on **`rgspice-sim` only**. It re-exports the entire public API;
-  `rgspice-core` is an internal implementation detail.
+  `rgspice-core` is an internal implementation detail. (If the workspace is
+  ever published to crates.io, both crates ship — `rgspice-sim`'s path
+  dependency on `rgspice-core` must resolve on the registry — but consumers
+  only ever use `rgspice-sim`.)
 
 ## Public API
 

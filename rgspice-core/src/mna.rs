@@ -12,8 +12,8 @@ use crate::netlist::{Circuit, Device, ElementKind, NodeRef};
 
 /// The assembled MNA system `A x = b`.
 pub struct System {
-    /// Coefficient matrix `A`, column-major storage.
-    pub a: Vec<Vec<f64>>,
+    /// Coefficient matrix `A` (flat row-major, R18).
+    pub a: crate::lu::Dense,
     /// Right-hand side `b`.
     pub b: Vec<f64>,
     /// Non-ground nodes in first-appearance order (over all devices);
@@ -61,7 +61,7 @@ pub fn assemble(c: &Circuit) -> System {
     let n_branches: usize = c.devices.iter().filter(|d| d.has_branch()).count();
     let n = n_nodes + n_branches;
 
-    let mut a: Vec<Vec<f64>> = vec![vec![0.0; n]; n];
+    let mut a = crate::lu::Dense::zeros(n);
     let mut b = vec![0.0f64; n];
     let mut branch_x: Vec<Option<usize>> = vec![None; c.devices.len()];
 
@@ -217,9 +217,9 @@ pub fn assemble(c: &Circuit) -> System {
     }
 }
 
-fn stamp(a: &mut [Vec<f64>], i: Option<usize>, j: Option<usize>, v: f64) {
+fn stamp(a: &mut crate::lu::Dense, i: Option<usize>, j: Option<usize>, v: f64) {
     if let (Some(i), Some(j)) = (i, j) {
-        a[i][j] += v;
+        a.add(i, j, v);
     }
 }
 
@@ -263,10 +263,10 @@ mod tests {
         let s = assemble(&c);
         assert_eq!(s.node_names, vec!["1".to_string(), "2".to_string()]);
         let g = 0.1;
-        assert_eq!(s.a[0][0], g);
-        assert_eq!(s.a[1][1], g);
-        assert_eq!(s.a[0][1], -g);
-        assert_eq!(s.a[1][0], -g);
+        assert_eq!(s.a.get(0, 0), g);
+        assert_eq!(s.a.get(1, 1), g);
+        assert_eq!(s.a.get(0, 1), -g);
+        assert_eq!(s.a.get(1, 0), -g);
         assert!(s.branch_x.iter().all(Option::is_none));
     }
 
@@ -280,8 +280,8 @@ mod tests {
         assert_eq!(s.node_names, vec!["1".to_string()]);
         let j = s.branch_x[0].unwrap();
         assert_eq!(j, 1);
-        assert_eq!(s.a[0][j], 1.0);
-        assert_eq!(s.a[j][0], 1.0);
+        assert_eq!(s.a.get(0, j), 1.0);
+        assert_eq!(s.a.get(j, 0), 1.0);
         assert_eq!(s.b[j], 5.0);
     }
 
@@ -329,9 +329,9 @@ mod tests {
         let jh = s.branch_x[1].unwrap();
         assert_eq!(s.branch_x.len(), 2);
         // H branch row: v(2) - gain*i(V1) = 0 -> a[jh][jv] == -2.
-        assert_eq!(s.a[jh][jv], -2.0);
+        assert_eq!(s.a.get(jh, jv), -2.0);
         // v(2) is forced through the branch: a[jh][1] == 1 (node 2 is x[1]).
-        assert_eq!(s.a[jh][1], 1.0);
+        assert_eq!(s.a.get(jh, 1), 1.0);
         // The H branch current is a free unknown (no rhs entry).
         assert_eq!(s.b[jh], 0.0);
     }
@@ -359,8 +359,8 @@ mod tests {
         let je = s.branch_x[1].unwrap();
         assert_eq!(je, 3);
         // Branch row: v(2) - 3*v(1) = 0 -> a[je][1] == 1, a[je][0] == -3.
-        assert_eq!(s.a[je][1], 1.0);
-        assert_eq!(s.a[je][0], -3.0);
+        assert_eq!(s.a.get(je, 1), 1.0);
+        assert_eq!(s.a.get(je, 0), -3.0);
     }
 
     #[test]
@@ -385,10 +385,10 @@ mod tests {
         // G adds no branch unknown.
         assert!(s.branch_x[1].is_none());
         // Node 2 row: +g at ctrl pos, -g at ctrl neg (ground skipped).
-        assert_eq!(s.a[1][0], 0.5);
+        assert_eq!(s.a.get(1, 0), 0.5);
         // Node 1 (control pos) column gets the -g at node 2's row only via
         // the G stamps; node 1 itself has no equation here.
-        assert_eq!(s.a[0][1], 0.0);
+        assert_eq!(s.a.get(0, 1), 0.0);
     }
 
     #[test]
@@ -414,6 +414,6 @@ mod tests {
         // F adds no own branch; stamps f*i(c) at its terminals.
         assert!(s.branch_x[1].is_none());
         // Node 2 row, col jv: gain (-2). Node 0 (ground) skipped.
-        assert_eq!(s.a[1][jv], -2.0);
+        assert_eq!(s.a.get(1, jv), -2.0);
     }
 }

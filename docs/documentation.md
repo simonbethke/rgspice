@@ -82,6 +82,24 @@ is the catalog of expected behavior per device family, plus netlists under
 
 ## Changelog
 
+- 2026-12-07 — R18 (`.op` solver performance, tube circuits) first step
+  (`docs/open-tasks.md` R18): profiling of a synthetic 48-tube
+  MaxTubes-style circuit (n = 336, release) showed 92 % of the solve in
+  `load_exprs` (per-iteration `differentiate` + eval) and 8 % in LU.
+  Two per-iteration optimizations, results bit-identical (the exact-value
+  `t3_expr_*`/LU/MNA tests guard this): (1) Jacobian cache — derivative
+  ASTs are structural, so they are precomputed once per expression in
+  `NlinCircuit::new` (`ExprState::jacs`, `expr::collect_node_refs`);
+  skipped unreferenced-node stamps are ±0.0 no-ops. (2) Flat matrix —
+  `lu::Dense` (row-major `Vec<f64>`) replaces `Vec<Vec<f64>>` in
+  `solve`/`factor`/`refactor`/`solve_u`, `mna::System.a` and the `nlin`
+  matrix fields; `eliminate_step` no longer copies the pivot row
+  (`split_at_mut`). New bench harness `rgspice-core/src/bench.rs`
+  (ignored tests; `RGSPICE_BENCH_NETLIST` fixture protocol for the
+  companion, `RGSPICE_BENCH_TUBES` synthetic generator, `#[cfg(test)]`-only
+  `BenchCounters` breakdown). Synthetic 48-tube wall: 182.5 ms → 17.4 ms;
+  breakdown now ~93 % LU factor, ~3 % expr, ~4 % load. Dense solver and
+  C-faithful convergence defaults unchanged; no public API change.
 - 2026-12-07 — GitHub packaging: added `README.md` (English; includes the
   "Based on ngspice" section with the upstream clone instruction) and
   `LICENSE` (BSD-3-Clause, upstream ngspice copyright retained);
@@ -89,7 +107,9 @@ is the catalog of expected behavior per device family, plus netlists under
   clone stays local) and `/.idea/`; crate metadata (`license`,
   `repository`, `license-file`) added via `[workspace.package]`;
   `spec.md` "Adding the dependency" now lists the git-dependency mode.
-  No code change.
+  No code change. Consumption stays GitHub-only (git dependency) for now;
+  a future crates.io publish would ship both crates (`rgspice-sim`'s path
+  dependency must resolve on the registry) — recorded in `spec.md`.
 - 2026-12-06 — R9 done (`docs/open-tasks.md`): `off` diode in `.op` never
   converged (FLOAT phase forced `vd = 0` without `dev_pnjlim`, so `check`
   stayed 1 and the noncon guard fired every pass). C-faithful fix

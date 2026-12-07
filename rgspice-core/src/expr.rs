@@ -1156,12 +1156,76 @@ pub enum DiffVar {
     Node(String),
 }
 
+/// Collect every node name referenced by `V(n)` / `V(n1,n2)` leaves in
+/// `n`, in first-appearance order, without duplicates (R18: the Newton
+/// Jacobian cache precomputes derivatives only for these nodes).
+pub fn collect_node_refs(n: &Node, out: &mut Vec<String>) {
+    let push = |name: &str, out: &mut Vec<String>| {
+        if !out.iter().any(|s| s == name) {
+            out.push(name.to_string());
+        }
+    };
+    match n {
+        Node::Const(_) | Node::Param(_) => {}
+        Node::V1(a) => push(a, out),
+        Node::V2(a, b) => {
+            push(a, out);
+            push(b, out);
+        }
+        Node::Neg(a) => collect_node_refs(a, out),
+        Node::Plus(a, b) | Node::Minus(a, b) | Node::Times(a, b) | Node::Div(a, b) => {
+            collect_node_refs(a, out);
+            collect_node_refs(b, out);
+        }
+        Node::Pow(a, b) => {
+            collect_node_refs(a, out);
+            collect_node_refs(b, out);
+        }
+        Node::Cmp { a, b, .. } => {
+            collect_node_refs(a, out);
+            collect_node_refs(b, out);
+        }
+        Node::Tern { c, t, e } | Node::If { c, t, e } => {
+            collect_node_refs(c, out);
+            collect_node_refs(t, out);
+            collect_node_refs(e, out);
+        }
+        Node::Func { args, .. } => {
+            for a in args {
+                collect_node_refs(a, out);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn p(src: &str) -> Node {
         parse(src).unwrap_or_else(|e| panic!("parse {:?}: {}", src, e))
+    }
+
+    #[test]
+    fn collect_node_refs_first_appearance_dedup() {
+        let n = p("V(a,b) + PWR(V(b,0), 2) * V(c,b) - V(a,0)");
+        let mut out = Vec::new();
+        collect_node_refs(&n, &mut out);
+        // `0` is collected as a leaf name; the caller filters it out
+        // (no external index).
+        assert_eq!(out, vec!["a", "b", "0", "c"]);
+
+        let mut none = Vec::new();
+        collect_node_refs(&p("2 + 3 * MU"), &mut none);
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn collect_node_refs_traverses_cond_and_branches() {
+        let n = p("V(x,0) > V(y,0) ? V(z,0) : V(w,0)");
+        let mut out = Vec::new();
+        collect_node_refs(&n, &mut out);
+        assert_eq!(out, vec!["x", "0", "y", "z", "w"]);
     }
 
     fn eval_src(src: &str, params: &[(&str, f64)]) -> f64 {

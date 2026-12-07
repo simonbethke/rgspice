@@ -17,6 +17,8 @@ mod parser;
 mod value;
 
 #[cfg(test)]
+mod bench;
+#[cfg(test)]
 mod tests;
 
 pub use crate::error::{Error, Result};

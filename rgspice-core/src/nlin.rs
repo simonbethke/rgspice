@@ -821,6 +821,14 @@ struct ExprState {
     expr: expr::Node,
     /// Netlist line (error reporting).
     line: u32,
+    /// R18: precomputed Jacobian ASTs — `(external node index, ∂expr/∂v(n))`
+    /// for every node the expression references and that exists in the
+    /// circuit. `differentiate` is structural (iteration-independent), so
+    /// the ASTs are built once here instead of per Newton iteration.
+    /// Nodes outside this list contribute a ±0.0 Jacobian entry, whose
+    /// stamps and `jsum` terms are bit-identical no-ops (matrix entries
+    /// start at +0.0 and only ever receive `+=`, so they are never −0.0).
+    jacs: Vec<(usize, expr::Node)>,
 }
 
 /// Evaluate a parsed expression against a solution vector (R3): the
@@ -851,12 +859,27 @@ fn eval_expr(
     expr::eval(x_expr, &env)
 }
 
+/// Per-solve timing breakdown for the R18 bench harness (test-only; the
+/// counters are compiled out of production builds).
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct BenchCounters {
+    /// Time in `load` excluding the `load_exprs` part.
+    pub load_ns: u128,
+    /// Time in `load_exprs` (expression evaluation + differentiation).
+    pub expr_ns: u128,
+    /// Time in `factorize_and_solve` (LU factor/refactor + back-substitution).
+    pub factor_ns: u128,
+    /// Number of linear solves (`factorize_and_solve` calls).
+    pub solves: u64,
+}
+
 /// The full nonlinear circuit: the base (linear) MNA system extended with
 /// prime nodes, the diode, BJT and switch states and the `NIiter`
 /// bookkeeping.
 pub(crate) struct NlinCircuit {
     /// Base matrix in full-system coordinates (no `diagGmin`).
-    base_full_a: Vec<Vec<f64>>,
+    base_full_a: lu::Dense,
     /// Base right-hand side (source-induced) in full-system coordinates.
     base_full_b: Vec<f64>,
     /// Number of external (non-ground) nodes.
@@ -887,7 +910,7 @@ pub(crate) struct NlinCircuit {
     rhs_old: Vec<f64>,
     /// Loaded matrix of the current iteration (base + diode stamps, no
     /// `diagGmin`; added at each factorization attempt).
-    a: Vec<Vec<f64>>,
+    a: lu::Dense,
     /// Loaded right-hand side (source-scaled base + diode `cdeq`).
     b: Vec<f64>,
     /// Iteration phase.
@@ -924,6 +947,9 @@ pub(crate) struct NlinCircuit {
     noopiter: bool,
     /// `iterno` of the last `niiter` call.
     iters: i64,
+    /// R18 bench timing breakdown (test builds only).
+    #[cfg(test)]
+    bench: BenchCounters,
 }
 
 impl NlinCircuit {
@@ -1033,19 +1059,19 @@ impl NlinCircuit {
             primes_by_device.push(primes);
         }
         let n_prime = prime_next - n_ext;
-        let n_branches = sys.a.len() - n_ext;
+        let n_branches = sys.a.n() - n_ext;
         let n = n_ext + n_prime + n_branches;
 
         // Extend the base MNA into full-system coordinates: external rows
         // keep their index, branch rows shift by `n_prime`.
         let full = |i: usize| if i < n_ext { i } else { i + n_prime };
-        let mut base_full_a = vec![vec![0.0f64; n]; n];
+        let mut base_full_a = lu::Dense::zeros(n);
         let mut base_full_b = vec![0.0f64; n];
-        for (i, row) in sys.a.iter().enumerate() {
+        for i in 0..sys.a.n() {
             let fi = full(i);
-            for (j, &v) in row.iter().enumerate() {
+            for (j, &v) in sys.a.row(i).iter().enumerate() {
                 if v != 0.0 {
-                    base_full_a[fi][full(j)] = v;
+                    base_full_a.add(fi, full(j), v);
                 }
             }
         }
@@ -1183,12 +1209,36 @@ impl NlinCircuit {
                 Device::Expr(ex) => {
                     // R3: the branch row of an E source shifts by the
                     // prime count (full-system coordinates).
+                    // R18: cache the Jacobian ASTs for the referenced
+                    // nodes (in `node_names` order so `jsum` accumulates
+                    // identically); see the `ExprState::jacs` doc comment.
+                    let mut refs: Vec<String> = Vec::new();
+                    expr::collect_node_refs(&ex.expr, &mut refs);
+                    let ref_set: std::collections::HashSet<&str> =
+                        refs.iter().map(|s| s.as_str()).collect();
+                    let mut jacs = Vec::new();
+                    if !ref_set.is_empty() {
+                        for name in &sys.node_names {
+                            if ref_set.contains(name.as_str()) {
+                                if let Some(&k) = ext_idx.get(name.as_str()) {
+                                    jacs.push((
+                                        k,
+                                        expr::differentiate(
+                                            &ex.expr,
+                                            &expr::DiffVar::Node(name.clone()),
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                    }
                     exprs.push(ExprState {
                         pos: idx_of(&ex.node_pos),
                         neg: idx_of(&ex.node_neg),
                         is_v: ex.is_v,
                         branch: sys.branch_x[di].map(|b| b + n_prime),
                         expr: ex.expr.clone(),
+                        jacs,
                         line: ex.line,
                     });
                 }
@@ -1211,7 +1261,7 @@ impl NlinCircuit {
             eval_error: None,
             rhs: vec![0.0; n],
             rhs_old: vec![0.0; n],
-            a: vec![vec![0.0; n]; n],
+            a: lu::Dense::zeros(n),
             b: vec![0.0; n],
             phase: Phase::Jct,
             should_reorder: true,
@@ -1231,15 +1281,17 @@ impl NlinCircuit {
             src_steps: circuit.options.srcsteps,
             noopiter: circuit.options.noopiter,
             iters: 0,
+            #[cfg(test)]
+            bench: BenchCounters::default(),
         })
     }
 
     /// The loaded matrix (base + diode stamps, from the last `load`) with
     /// `diagGmin` added to every diagonal entry.
-    fn loaded_a_with_diag(&self) -> Vec<Vec<f64>> {
+    fn loaded_a_with_diag(&self) -> lu::Dense {
         let mut a = self.a.clone();
-        for (i, row) in a.iter_mut().enumerate() {
-            row[i] += self.diag_gmin;
+        for i in 0..a.n() {
+            a.add_diag(i, self.diag_gmin);
         }
         a
     }
@@ -1247,6 +1299,8 @@ impl NlinCircuit {
     /// One `CKTload`: rebuild the loaded matrix and rhs (base + diode,
     /// BJT and switch stamps), updating the device states and `noncon`.
     fn load(&mut self) {
+        #[cfg(test)]
+        let t0 = std::time::Instant::now();
         let rhs_old = self.rhs_old.clone();
         let gmin = self.gmin;
         let phase = self.phase;
@@ -1276,7 +1330,15 @@ impl NlinCircuit {
         for sw in &mut self.switches {
             load_switch(sw, phase, &rhs_old, &mut a, &mut self.noncon);
         }
+        #[cfg(test)]
+        let t1 = t0.elapsed().as_nanos();
         self.load_exprs(&rhs_old, &mut a, &mut b);
+        #[cfg(test)]
+        {
+            let t2 = t0.elapsed().as_nanos();
+            self.bench.load_ns += t1;
+            self.bench.expr_ns += t2 - t1;
+        }
         self.a = a;
         self.b = b;
     }
@@ -1300,7 +1362,7 @@ impl NlinCircuit {
     ///   linear `f = gain·(v(cp) − v(cn))` reproduces the T1a Vccs
     ///   g-stamp with `i0 = 0`; row *k* = currents leaving node *k*, so
     ///   the source current `i0` leaves `pos` and enters `neg`).
-    fn load_exprs(&mut self, rhs_old: &[f64], a: &mut [Vec<f64>], b: &mut [f64]) {
+    fn load_exprs(&mut self, rhs_old: &[f64], a: &mut lu::Dense, b: &mut [f64]) {
         for x in self.exprs.iter() {
             let f = match eval_expr(&x.expr, rhs_old, &self.node_names) {
                 Ok(v) => v,
@@ -1309,23 +1371,24 @@ impl NlinCircuit {
                     return;
                 }
             };
-            // The Jacobian row at the previous iterate.
+            // The Jacobian row at the previous iterate. R18: only the
+            // referenced nodes (cached in `x.jacs`, in `node_names` order)
+            // contribute; all others give a ±0.0 entry that is a bit no-op
+            // (see the `ExprState::jacs` doc comment).
             let mut jsum = 0.0; // Σ J_k·v_k_old
-            for (k, name) in self.node_names.iter().enumerate() {
-                let d = expr::differentiate(&x.expr, &expr::DiffVar::Node(name.clone()));
-                // Derivative errors collapse to 0 (see above).
-                let j = eval_expr(&d, rhs_old, &self.node_names).unwrap_or(0.0);
-                jsum += j * rhs_old[k];
+            for (k, d) in x.jacs.iter() {
+                let j = eval_expr(d, rhs_old, &self.node_names).unwrap_or(0.0);
+                jsum += j * rhs_old[*k];
                 if x.is_v {
                     if let Some(jr) = x.branch {
-                        a[jr][k] -= j;
+                        a.add(jr, *k, -j);
                     }
                 } else {
                     if let Some(p) = x.pos {
-                        a[p][k] += j;
+                        a.add(p, *k, j);
                     }
                     if let Some(n) = x.neg {
-                        a[n][k] -= j;
+                        a.add(n, *k, -j);
                     }
                 }
             }
@@ -1445,6 +1508,18 @@ impl NlinCircuit {
     /// the same iteration (KLU-variant divergence, see the docs), where
     /// `should_reorder` stays set.
     fn factorize_and_solve(&mut self) -> std::result::Result<(), ()> {
+        #[cfg(test)]
+        let t0 = std::time::Instant::now();
+        let r = self.factorize_and_solve_inner();
+        #[cfg(test)]
+        {
+            self.bench.factor_ns += t0.elapsed().as_nanos();
+            self.bench.solves += 1;
+        }
+        r
+    }
+
+    fn factorize_and_solve_inner(&mut self) -> std::result::Result<(), ()> {
         let mut a = self.loaded_a_with_diag();
         let mut b = self.b.clone();
         let mut keep_reorder = false;
@@ -1831,7 +1906,7 @@ fn load_diode(
     phase: Phase,
     rhs_old: &[f64],
     gmin: f64,
-    a: &mut [Vec<f64>],
+    a: &mut lu::Dense,
     b: &mut [f64],
     noncon: &mut u32,
 ) {
@@ -1893,21 +1968,21 @@ fn load_diode(
         b[pp] -= cdeq;
     }
     if let Some(pos) = d.pos {
-        a[pos][pos] += d.gspr;
+        a.add(pos, pos, d.gspr);
     }
     if let Some(neg) = d.neg {
-        a[neg][neg] += gd;
+        a.add(neg, neg, gd);
     }
     if let Some(pp) = d.pos_prime {
-        a[pp][pp] += gd + d.gspr;
+        a.add(pp, pp, gd + d.gspr);
     }
     if let (Some(pos), Some(pp)) = (d.pos, d.pos_prime) {
-        a[pos][pp] -= d.gspr;
-        a[pp][pos] -= d.gspr;
+        a.add(pos, pp, -d.gspr);
+        a.add(pp, pos, -d.gspr);
     }
     if let (Some(neg), Some(pp)) = (d.neg, d.pos_prime) {
-        a[neg][pp] -= gd;
-        a[pp][neg] -= gd;
+        a.add(neg, pp, -gd);
+        a.add(pp, neg, -gd);
     }
 }
 
@@ -1920,7 +1995,7 @@ fn load_bjt(
     phase: Phase,
     rhs_old: &[f64],
     gmin: f64,
-    a: &mut [Vec<f64>],
+    a: &mut lu::Dense,
     b: &mut [f64],
     noncon: &mut u32,
 ) {
@@ -1991,7 +2066,7 @@ fn load_bjt(
     macro_rules! st {
         ($row:expr, $col:expr, $val:expr) => {
             if let (Some(r), Some(c)) = ($row, $col) {
-                a[r][c] += $val;
+                a.add(r, c, $val);
             }
         };
     }
@@ -2052,7 +2127,7 @@ fn load_jfet(
     gmin: f64,
     reltol: f64,
     abstol: f64,
-    a: &mut [Vec<f64>],
+    a: &mut lu::Dense,
     b: &mut [f64],
     noncon: &mut u32,
 ) {
@@ -2222,7 +2297,7 @@ fn load_jfet(
     macro_rules! st {
         ($row:expr, $col:expr, $val:expr) => {
             if let (Some(r), Some(c)) = ($row, $col) {
-                a[r][c] += $val;
+                a.add(r, c, $val);
             }
         };
     }
@@ -2266,7 +2341,7 @@ fn load_switch(
     s: &mut SwitchState,
     phase: Phase,
     rhs_old: &[f64],
-    a: &mut [Vec<f64>],
+    a: &mut lu::Dense,
     noncon: &mut u32,
 ) {
     // C state values.
@@ -2341,7 +2416,7 @@ fn load_switch(
     macro_rules! st {
         ($row:expr, $col:expr, $val:expr) => {
             if let (Some(r), Some(c)) = ($row, $col) {
-                a[r][c] += $val;
+                a.add(r, c, $val);
             }
         };
     }
@@ -2373,6 +2448,9 @@ pub(crate) struct NlinSolution {
     pub(crate) expr_currents: Vec<f64>,
     /// Solve-time warnings (R8: the `fc > 0.95` depletion-cap clamp).
     pub(crate) warnings: Vec<String>,
+    /// R18 bench timing breakdown (test builds only).
+    #[cfg(test)]
+    pub(crate) bench: BenchCounters,
 }
 
 /// Solve a circuit with nonlinear devices: the full `CKTop` chain (plain
@@ -2443,6 +2521,8 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<NlinSolution> {
         switch_currents,
         expr_currents,
         warnings,
+        #[cfg(test)]
+        bench: nc.bench,
     })
 }
 
@@ -2664,13 +2744,13 @@ mod tests {
         // No `on` flag, vt = vh = 0, v_ctrl = 0: JCT → HYST_OFF (0 < 0
         // is false), g = goff; a JCT/FIX state change is never counted.
         let mut s = switch_state(false, 0.0, 0.0, None);
-        let mut a = vec![vec![0.0; 2]; 2];
+        let mut a = lu::Dense::zeros(2);
         let mut noncon = 0u32;
         load_switch(&mut s, Phase::Jct, &[0.0, 0.0], &mut a, &mut noncon);
         assert_eq!(s.state, 2.0);
         assert_eq!(s.g, 0.5);
         assert_eq!(noncon, 0);
-        assert_eq!(a[0][0], 0.5);
+        assert_eq!(a.get(0, 0), 0.5);
 
         // The same switch in FLOAT with v_ctrl = 0: inside the degenerate
         // band; state1 = 0 (REALLY_OFF, the documented `.op` artifact) →
@@ -2681,26 +2761,26 @@ mod tests {
         assert_eq!(s.g, 2.0);
         assert_eq!(noncon, 1);
         assert_eq!(s.ctrl_value, 0.0);
-        assert_eq!(a[0][0], 2.5);
+        assert_eq!(a.get(0, 0), 2.5);
 
         // An `on` switch, vt = vh = 0, v_ctrl = 0: JCT → HYST_ON,
         // g = gon; the two-node stamp (neg = 1) hits all four entries.
         let mut s = switch_state(true, 0.0, 0.0, Some(1));
-        let mut a = vec![vec![0.0; 2]; 2];
+        let mut a = lu::Dense::zeros(2);
         let mut noncon = 0u32;
         load_switch(&mut s, Phase::Jct, &[0.0, 0.0], &mut a, &mut noncon);
         assert_eq!(s.state, 3.0);
         assert_eq!(s.g, 2.0);
         assert_eq!(noncon, 0);
-        assert_eq!(a[0][0], 2.0);
-        assert_eq!(a[0][1], -2.0);
-        assert_eq!(a[1][0], -2.0);
-        assert_eq!(a[1][1], 2.0);
+        assert_eq!(a.get(0, 0), 2.0);
+        assert_eq!(a.get(0, 1), -2.0);
+        assert_eq!(a.get(1, 0), -2.0);
+        assert_eq!(a.get(1, 1), 2.0);
 
         // off, vt = 1, v_ctrl = 0: FLOAT → REALLY_OFF (0 < 1 − 0), no
         // state change → no noncon.
         let mut s = switch_state(false, 1.0, 0.0, None);
-        let mut a = vec![vec![0.0; 2]; 2];
+        let mut a = lu::Dense::zeros(2);
         let mut noncon = 0u32;
         load_switch(&mut s, Phase::Float, &[0.0, 0.0], &mut a, &mut noncon);
         assert_eq!(s.state, 0.0);
@@ -2711,7 +2791,7 @@ mod tests {
         // the band [4, 6] → the old state (HYST_ON) is kept, no noncon.
         let mut s = switch_state(false, 5.0, 1.0, None);
         s.state = 3.0;
-        let mut a = vec![vec![0.0; 2]; 2];
+        let mut a = lu::Dense::zeros(2);
         let mut noncon = 0u32;
         load_switch(&mut s, Phase::Float, &[0.0, 5.0], &mut a, &mut noncon);
         assert_eq!(s.state, 3.0);

@@ -874,6 +874,141 @@ names known; an unknown name in the list errors naming that inductor; the
 2-name form is unchanged; `k` out of range still errors; too few tokens
 (`K1 L1 0.99`) still errors.
 
+## R17 — Subcircuit pin currents in `.op` results (`Ix(<subckt>:<pin>)`)
+
+**Status:** open
+
+**Motivation:** webspice renders the LTspice-style operating-point
+report in its simulation dialog (one line per waveform,
+`V(<node>): <value> voltage` / `I(<name>): <value>
+device_current`). The LTspice reference report (`Lumex.asc` error
+log) additionally lists **subcircuit pin currents** as
+`Ix(<subckt>:<pin>) ... subckt_current` lines (e.g.
+`Ix(U1:1) ... subckt_current`); rgspice's `.op` result carries only
+`v(<node>)` and `i(<device>)` waveforms (`rgspice-core/src/op.rs`),
+so the webspice report cannot reproduce those lines.
+
+**Proposed scope:** report per-subcircuit terminal currents in the
+`.op` result: for every expanded `X` instance, the current into each
+subcircuit pin (sign convention to be decided against the C
+reference / LTspice), exposed as additional waveforms
+(`i(<subckt>:<pin>)` or a dedicated field) in `SimulationResult`.
+Contract (`netlist-subset.md`, `spec.md`) first; open questions:
+name/ordering scheme and whether unexpanded (hierarchical) subckts
+are in scope.
+
+**Tests (draft):** `.op` with one subcircuit instance → result
+carries one current per subcircuit pin, summing to ~0 (KCL);
+existing waveform output unchanged.
+
+## R18 — `.op` solver performance on tube circuits (dense LU + iteration count)
+
+**Status:** in progress (2026-12-07: profiling + per-iteration
+optimizations; dense solver and C-faithful convergence unchanged)
+
+**Decisions (2026-12-07, user-approved scope "Profilen + Flachmatrix"):**
+
+- No new serialization mode: the companion (webspice) writes the Lumex
+  netlist to a file; rgspice consumes it via the bench harness env var
+  `RGSPICE_BENCH_NETLIST` (see "Bench harness" below). The real Lumex
+  fixture is not in the repo (companion side).
+- Dense solver stays; C-faithful convergence defaults (`itl1`/`itl2`/
+  `srcsteps`/ladders) stay. Results must be numerically identical.
+- Jacobian cache (profiling-driven, flag for review): `differentiate`
+  is structural and iteration-independent, so the derivative ASTs for
+  the nodes an expression references are precomputed once in
+  `NlinCircuit::new` (`ExprState::jacs`) instead of per Newton
+  iteration. Bit-identity argument: unreferenced nodes yield a ±0.0
+  Jacobian entry; matrix entries start at +0.0 and only ever receive
+  `+=`/`-=` of finite values, and `x ± 0.0`/`x + (-0.0)` are no-ops, so
+  skipping those stamps and `jsum` terms is a bit no-op. The cached
+  list is kept in `node_names` order so `jsum` accumulates identically.
+- Flat matrix (milestone 2): row-major `Dense` (`Vec<f64>`, field `n`)
+  in `lu.rs` replaces `Vec<Vec<f64>>` in `solve`/`factor`/`refactor`/
+  `solve_u`/`eliminate_step`, `mna::System.a`, and the `nlin` matrix
+  fields; arithmetic order stays identical (bit-identity).
+
+**Findings (2026-12-07, synthetic 48-tube MaxTubes-style circuit,
+`n = 336`, 4 linear solves, release build):** baseline profiling showed
+`load_exprs` dominated: 92 % expression eval/differentiation, 8 % LU
+factor, ~0 % device stamps. After the Jacobian cache: wall min 182.5 ms
+→ 17.5 ms; the flat-matrix step kept 17.4 ms (LU is compute-bound at
+this size) with one allocation instead of n row vectors and no pivot-row
+copy. Final breakdown: ~93 % LU factor, ~3 % expr, ~4 % load — the next
+lever at this point is a sparse/bandwidth-aware solve (open question
+below), not per-iteration cost.
+
+**Bench harness:** `rgspice-core/src/bench.rs` — ignored tests run via
+`cargo test -p rgspice-core --release -- --ignored --nocapture bench_`.
+`bench_netlist_file` reads `$RGSPICE_BENCH_NETLIST` (fixture protocol
+for the companion); `bench_synth_tubes` generates a synthetic
+MaxTubes-style circuit (`$RGSPICE_BENCH_TUBES`, default 48 instances)
+and reports parse wall time, simulate wall min/med/max
+(`$RGSPICE_BENCH_RUNS`, default 5), matrix size, solve count, and the
+`#[cfg(test)]`-only `BenchCounters` breakdown (load/expr/factor).
+
+**Motivation:** the companion project's `.op` goal is a stepping stone to
+`.tran`; transient analysis runs a Newton solve per time step, so the
+current per-solve cost is a hard gate. Measured on `webspice/Lumex.asc`
+(tube amp, 12 tube instances via MaxTubes.lib `TRIODE`/`E182CC` Koren
+models, 210 subckt definitions inlined, ~58 KB netlist), native build,
+same rgspice version as the WASM export (2026-12-07):
+
+| Variant | Time | Outcome |
+|---|---|---|
+| Full circuit, debug build | 11.4 s | converged |
+| Full circuit, release build | 4.34 s | converged |
+| Parse only (210 subckt defs) + linear solve | 2.2 ms | — |
+| Tube instances → resistors (nonlinear path off) | 2.2 ms | converged |
+| `gminsteps=0 srcsteps=0` (no ladders) | 4.5 s | **not converged** in `itl1=100` |
+| `itl1=5 itl2=5` | >13.5 min CPU, killed | ladder-retry explosion |
+
+LTspice solves the same circuit in ~0.2 s. Parsing is not the bottleneck;
+the nonlinear solve is: ~100 Newton iterations at ~44 ms each, plus
+ladder passes.
+
+**Evidence (structural):**
+
+- `rgspice-core/src/lu.rs:1` — **dense** LU (`Vec<Vec<f64>>`) with full
+  max-in-column pivoting: O(n³) per factorization. Lumex has ~100+ nodes
+  (including subckt-internal ones), so every `factorize_and_solve`
+  (`nlin.rs:1447`) pays a full dense solve. SPICE-class circuits are
+  sparse; LTspice/ngspice use sparse solvers (KLU) with reordering.
+- `nlin.rs:1490` `niiter` (up to `itl1`, default 100 per
+  `options.rs:70`), `nlin.rs:1538` `dynamic_gmin` (factor retries with
+  `factor^0.25` decay), `nlin.rs:1795` `ladders` (gmin then source
+  ladders; the `itl1=5` run shows retries compound).
+- Behavioral `VALUE={expr}` sources (R3: `LOG`/`EXP`/`PWR` per tube) are
+  re-evaluated each iteration (`nlin.rs` `load_exprs`), adding cost per
+  iteration on top of the linear algebra.
+
+**Proposed scope (investigation first, no behavior change mandated):**
+
+1. Profile the release build on the Lumex netlist: share of time in
+   `lu::factor`/`lu::refactor` vs. expression evaluation vs. iteration
+   count (instrument or `perf`/`cargo flamegraph`).
+2. Sparse solve or bandwidth-aware reordering (the matrix is block-
+   structured from subckt expansion; a node reordering may suffice before
+   a full sparse solver).
+3. Convergence strategy: better initial guess and/or source stepping as
+   the default ladder path (LTspice converges in far fewer, cheaper
+   iterations; ngspice's `.option srcsteps` exists but defaults to 1).
+   Deliberate divergence from the C reference requires asking first
+   (`AGENTS.md`).
+4. Target: `.op` of the Lumex-class circuit well under 1 s native, so a
+   `.tran` with hundreds of time steps stays interactive.
+
+**Open questions (updated 2026-12-07):** convergence defaults stay
+C-faithful (user decision — faster per-iteration cost only). Whether a
+KLU-class sparse solver is in scope remains open: after the per-iteration
+optimizations, LU factorization is ~93 % of the synthetic-circuit solve,
+so reordering + dense refactor is the remaining dense-path ceiling.
+
+**Tests (draft):** benchmark harness (netlist + wall-clock assertion
+with generous bound) so regressions are visible; existing `.op` results
+must stay numerically identical (same converged solution) for the
+Lumex-class netlist.
+
 ## Suggested ordering
 
 0. ~~R8 (JFET support)~~ — done 2026-12-05 (level-1 scope, decisions
@@ -895,3 +1030,8 @@ names known; an unknown name in the list errors naming that inductor; the
 9. R3 (largest; contract in `netlist-subset.md` first, then implementation;
    gate for the tube goal).
 10. R6 (gate for webspice hierarchical block symbols; builds on R3/R5).
+11. R17 (subcircuit pin currents in `.op` results — report
+    fidelity for the webspice operating-point report; independent,
+    no gate on R3/R6).
+12. R18 (`.op` solver performance — profile first; gate for the future
+    `.tran` goal in the companion project).
