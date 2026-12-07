@@ -1,0 +1,550 @@
+# rgspice — documentation
+
+`rgspice` is a Rust port of **ngspice**, the SPICE analog circuit simulator.
+The C reference implementation (ngspice **version 47+**) lives in
+`ngspice-ngspice/` and is **read-only**. All project knowledge lives in this
+directory; facts about the simulation core are split across `reference/`, not
+held here.
+
+## Current state
+
+- The port plan is committed: staged S1–S6 (MVP) + T1–T5 (tube tail),
+  crate split, solver and ground decisions — see `porting-plan.md`.
+- S1 (linear `.op`, R/C/L/V/I) is done: spec in
+  `netlist-subset.md`, implementation in `rgspice-core` + `rgspice-sim`
+  (workspace at repo root); the full S1 test suite passes (64 tests green).
+- S2 (nonlinear `.op`: diode level 1, BJT npn/pnp, voltage-controlled
+  switch, Newton + gmin/source-stepping ladder) is done: the contract is
+  fully specified in `netlist-subset.md` ("S2 — …"), mirrored in `spec.md`
+  and `porting-plan.md` (status `done`).
+- T1a (controlled sources `H`/`E`/`G`/`F` + `.param` simple form) is done,
+  pulled before S3 (companion-project need — tube-stage `.op` models): the
+  contract is specified in `netlist-subset.md` ("T1a — …"), mirrored in
+  `spec.md` and `porting-plan.md` (status `done`).
+- T1b (subcircuits: `.subckt`/`.ends`, `X` instances, formal/instance
+  parameters, parse-time flattening with refdes-chain naming and
+  per-instance model rename) is done: the contract is specified in
+  `netlist-subset.md` ("T1b — subcircuits"), mirrored in `spec.md` and
+  `porting-plan.md` (status `done`); all 30 required test cases pass.
+- R8 (JFET support: `J` lines, `.model njf`/`pjf`, level 1 only) is done:
+  the contract is specified in `netlist-subset.md` ("R8 — …"); the
+  Sydney-University channel equations, gate diodes, rd/rs prime nodes,
+  temperature resolution and the C init protocol are ported; all 22
+  required test cases pass.
+- R10 (multi-error collection at the parse level) is done: the opt-in
+  `simulate_collect` collects all parse errors (deck line order, dedup by
+  `(message, line)`, cap 50) instead of failing fast; the fail-fast
+  `simulate` is unchanged; solver errors stay single-error. Contract:
+  `netlist-subset.md` "R10 — Multi-error collection at the parse level".
+
+## Documentation map
+
+| File | Content |
+| --- | --- |
+| `porting-plan.md` | Stage plan (S1–S6, T1–T5), crate split, divergences, status — the source of truth for stage scope |
+| `netlist-subset.md` | Per-stage netlist contract: S1 + S2 grammar, model/device semantics, solver protocol, stamp/sign conventions, options, output, errors, required test cases |
+| `spec.md` | **Consumer-facing integration spec** for external projects using `rgspice-sim`: dependency, public API, netlist language (S1–S2), output, errors, WASM plan. Always kept in sync (rule in `AGENTS.md`) |
+| `reference/overview.md` | What ngspice is, lineage, capability summary |
+| `reference/repository-layout.md` | Directory and file map of the C reference with roles |
+| `reference/architecture.md` | Layering, core abstractions, per-run pipeline, analysis contract |
+| `reference/devicemodels.md` | Device model families and where their code lives |
+| `reference/analyses.md` | Catalog of analyses and the files implementing them |
+| `reference/extensions.md` | CIDER, X-SPICE, OSDI — optional extensions in the reference |
+
+## Required test cases
+
+- **S1 (linear `.op`)**: table in `netlist-subset.md`, section
+  "S1 — required test cases" (25 hand-computed cases).
+- **S2 (nonlinear `.op`)**: table in `netlist-subset.md`, section
+  "S2 — required test cases" (5 hand-computed cases; all 66 S1 tests stay
+  green).
+- **T1a (controlled sources + `.param`)**: table in `netlist-subset.md`,
+  section "T1a — required test cases" (25 hand-computed cases).
+- **T1b (subcircuits)**: table in `netlist-subset.md`, section
+  "T1b — required test cases" (30 hand-computed cases).
+- **Includes (`.include`/`.inc`/`.lib`)**: table in `netlist-subset.md`,
+  section "Includes — required test cases" (5 cases, R4).
+- **Built-in expression parameters (R6 addendum)**: cases 9–12 in
+  `netlist-subset.md`, section "R6 — required test cases".
+- **R8 (JFET)**: table in `netlist-subset.md`, section
+  "R8 — required test cases" (22 hand-computed cases).
+- **R10 (multi-error collection)**: table in `netlist-subset.md`, section
+  "R10 — required test cases" (7 cases, `t10_*`).
+- **R11 (`K` mutual inductances)**: table in `netlist-subset.md`, section
+  "R11 — required test cases" (11 cases, `t11_*`).
+- Later stages: added to `netlist-subset.md` as each stage is specified.
+
+The C reference's own regression suite (`ngspice-ngspice/tests/`, read-only)
+is the catalog of expected behavior per device family, plus netlists under
+`ngspice-ngspice/examples/` as realistic fixtures. Rust tests live in
+`tests/` (Rust side) and in `#[cfg(test)]` modules; see "Testing" in
+`AGENTS.md`.
+
+## Changelog
+
+- 2026-12-07 — GitHub packaging: added `README.md` (English; includes the
+  "Based on ngspice" section with the upstream clone instruction) and
+  `LICENSE` (BSD-3-Clause, upstream ngspice copyright retained);
+  `.gitignore` now excludes `/ngspice-ngspice/` (the read-only C reference
+  clone stays local) and `/.idea/`; crate metadata (`license`,
+  `repository`, `license-file`) added via `[workspace.package]`;
+  `spec.md` "Adding the dependency" now lists the git-dependency mode.
+  No code change.
+- 2026-12-06 — R9 done (`docs/open-tasks.md`): `off` diode in `.op` never
+  converged (FLOAT phase forced `vd = 0` without `dev_pnjlim`, so `check`
+  stayed 1 and the noncon guard fired every pass). C-faithful fix
+  (decision (a)): `load_diode` forces `vd = 0` for `off` in Fix only;
+  FLOAT+off takes the rhsOld + `dev_pnjlim` path like a normal diode
+  (`dioload.c:173-230`); the noncon guard `!(FIX && off)` is unchanged.
+  Consequence (C semantics, confirmed by test `diode_off_op`): an off
+  diode may conduct at the solved operating point. Off audit for
+  JFET/switch (`off=1` divergences) remains a follow-up. Docs:
+  `netlist-subset.md` diode sections, S2 test row 7.
+- 2026-12-06 — R16 done (`docs/open-tasks.md`): `K` lines with multiple
+  inductors (LTspice variable-length syntax). Grammar becomes
+  `K<name> <ind1> <ind2> [<ind3> …] <k>` — at least 3 tokens, last token is
+  `k` at a value position; `Mutual` stores `inds: Vec<String>` as-is (no
+  pairwise expansion — K is validation-only in `.op`, expansion deferred
+  with transient); every name validated in the post-pass. Duplicate inductor
+  names within one K line rejected (`<name>: duplicate inductor reference
+  '<ind>'`), checked after the `k` range check. Unblocks the webspice
+  Lumex lines `K1 L1 L2 L5 1` / `K2 L3 L4 L6 1`. Behavior changes vs. R11:
+  `K1 L1 L2` → `invalid value 'L2'`, `K1 L1 L2 0.5 extra` →
+  `invalid value 'extra'` (last-token rule, `k` parsed before the inductor-count check); fewer than two
+   ind names still `not a valid
+  device line`. Tests `t16_*` (9), `t11_wrong_token_count` updated. Docs:
+  `netlist-subset.md` "R11"/"R16", `spec.md`.
+- 2026-12-06 — R15 done (`docs/open-tasks.md`): `Rser=<R>` on `L` lines
+  (LTspice ESR). `Element` gains `rser: Option<f64>` (L only); the parser
+  accepts `Ln a b <L> Rser=<R>` — key case-insensitive, exactly one
+  `=`-token, only as the 4th trailing token, value at a value position
+  (T1a substitution), finite and ≥ 0 (`'<name>: Rser value must be >= 0'`;
+  `Rser=0` is a no-op). `.op`: stamp variant (user decision, replacing the
+  literal split-node mechanism) — one `L` element, branch row
+  `v(a) − v(b) = Rser·i` via extra stamp `A[j][j] -= Rser`; mathematically
+  identical to L + series R, no generated node. `i(Ln)` unchanged (branch
+  current, positive a→b). R/C lines and other `=`-params on `L` keep the
+  S1 `unsupported parameter` error; malformed positions → `not a valid
+  device line`. No C reference (`ind.c:14-18` — ngspice has no such
+  parameter); compatibility feature for the webspice Lumex netlist. Docs:
+  `netlist-subset.md` (Devices table, MNA stamps, error table, R15 section
+  with test table), `spec.md`. Tests `t15_*` (failing first).
+- 2026-12-06 — R13 + R14 done (`docs/open-tasks.md`): value suffixes.
+  `suffix_factor` accepts lowercase `g`/`t` (1e9/1e12, C-faithful
+  `inpeval.c:144-151`). `parse_value` now ignores a trailing ASCII-letter
+  run on values **without** an SI suffix (R13, scope (b): `320V` = 320,
+  `5V` = 5, `-320V` = −320; digit tails `320V4` stay errors). Side effects,
+  recorded in `netlist-subset.md` "Numeric values": `1e` = 1 (C-faithful,
+  empty exponent) and `1a` = 1 (LTspice-faithful; C reads `a` = 1e-18 —
+  open decision, R14 related observation). Tests in `value.rs` updated
+  (`1e` moves from invalid to valid, `320V4` added); `.param`
+  error-class test token `1abc` → `320V4` (`1abc` is now a valid value).
+- 2026-12-06 — R12 fixed (`docs/open-tasks.md`): char-boundary-safe prefix
+  checks. `is_multiplier` and `value_expr_start` in `parser.rs` sliced the
+  token by byte index (`tok[..2]` / `tok[..6]`), which panicked when that
+  index fell inside a multi-byte UTF-8 character — reachable because `µ`
+  (U+00B5) is a valid value suffix, so LTspice-style `1µ` values crashed
+  the parser (`RuntimeError: unreachable` in the webspice WASM build). Both
+  now go through a new helper
+  `starts_with_prefix_ignore_ascii_case` that compares over `chars()`;
+  behavior for ASCII tokens is unchanged (`value=µ` still matches the
+  `VALUE=` prefix, the expression body fails later). Tests
+  `multiplier_token`/`value_expr_token` extended with non-ASCII cases
+  (failing tests first, per repo convention). No contract change.
+- 2026-12-05 — R11 done (`docs/open-tasks.md`): `K` mutual inductance
+  lines. `netlist.rs` gains `Device::Mutual` (name + two inductor refs +
+  `k`; no nodes, no branch); `parser.rs` gains `DevPrefix::Mutual` +
+  `device_mutual` (exactly 3 tokens — a missing `k` is rejected, a recorded
+  divergence from C's default-0; `k` at a value position with T1a
+  substitution) and the `resolve_mutual` post-pass (forward references
+  valid; unknown or non-`L` reference → C wording `mutsetup.c:49-51`);
+  `rename_device` gains a `k` arm (inductor refs via `inst_rename`, like
+  the `H`/`F` control refs). `.op`: **no stamp** — C-faithful (`indload.c`
+  DC shorts; the mutual stamp scales with `CKTag[0]` = 0 in `.op`), so a
+  deck with and without `K` gives identical results and no `i(Kn)` waveform
+  is emitted. User decision: accepted `k` range **−1 ≤ k ≤ 1, error
+  outside** (deliberate divergence from C's warn-only, recorded in
+  `netlist-subset.md` "R11 — `K` mutual inductances"). No public API
+  change (`Circuit`/`Device` stay crate-internal). Contract:
+  `netlist-subset.md` "R11 — …"; `spec.md` synced (device table, prefix
+  list, output, errors); tests `t11_*` (11 required cases).
+- 2026-12-05 — R10 done (`docs/open-tasks.md`): multi-error collection at
+  the parse level via the new opt-in `simulate_collect(input) ->
+  std::result::Result<SimulationResult, Vec<Error>>` (core + `rgspice-sim`
+  re-export); the fail-fast `simulate` and all its messages/precedence are
+  unchanged. `parser.rs` gains a `Collector` threaded through every pass
+  (include splice, logical lines, subckt drafts, `.param` finalization,
+  `.options`, model/device passes, control resolution): each error site
+  returns fast as before or records and recovers (skip the offending line/
+  instance; a failed include leaves a 1:1 comment placeholder so line
+  numbers stay deck-based). Collected errors are sorted by deck line
+  (`None` first), deduplicated by `(message, line)`, capped at 50;
+  fail-fast error precedence is relaxed to deck order in collect mode.
+  Solver errors stay single-error (one-element `Vec`); no partial circuit
+  is exposed on `Err`. `op.rs` splits `simulate` into `parse` + shared
+  `solve`. Contract: `netlist-subset.md` "R10 — Multi-error collection at
+  the parse level" + `spec.md` ("Public API", "Errors"); tests `t10_*`
+  (7 required cases).
+- 2026-12-05 — Recorded task R9 in `docs/open-tasks.md` (no code change):
+  an `off` diode in `.op` never converges — the FLOAT off path forces
+  `vd = 0` without `dev_pnjlim`, so the noncon guard fires in every FLOAT
+  pass, while C restricts `off` to the Jct/Fix init (`dioload.c:160-172`,
+  FLOAT+off takes the rhsOld/pnjlim path `:206-230`). Latent (no test
+  covers an off diode in `.op`); fix approach and the device-wide `off`
+  audit recorded as open questions. "Suggested ordering" updated.
+- 2026-12-05 — R8 done (`docs/open-tasks.md`): JFET support (`J` lines,
+  `.model njf`/`pjf`). `netlist.rs` gains `Jfet`/`JfetModel` (with the
+  rule-3 instance defaults `area`/`off`/`ic`/`ic-vds`/`ic-vgs`/`temp`/
+  `dtemp`); `parser.rs` gains `parse_model_jfet` (level dispatch — only
+  level 1 ported, everything else `jfet model level <n> not supported`)
+  and `device_jfet` (leading value = instance area, overriding `area=`;
+  instance params case-sensitive, model params case-insensitive); `nlin.rs`
+  gains `JfetState` with the C-faithful Sydney-University channel
+  equations (`jfetload.c:252-326`; the textbook variant is `#ifdef notdef`
+  in C and not ported), the temperature formulas (`tSatCur`/`tThreshold`/
+  `tBeta`), the gate-diode stamps, the rd/rs prime nodes (aliased to the
+  main node when the resistance is 0, matching C pointer aliasing), the
+  Jct→Fix→Float init protocol and the `fc > 0.95` clamp warning; `i(Jn) =
+  m·cdrain` is reported. Divergences recorded in `netlist-subset.md`
+  "R8 — divergences from C" (level dispatch, missing-model error vs C's
+  default-model creation, off-device noncon suppression, off-init voltage
+  form, Jct→Fix→Float chaining in `.op`, reported current). Contract:
+  `netlist-subset.md` "R8 — …"; tests `t8_jfet_*` (22 required cases).
+- 2026-12-05 — Functional sources (`SIN`/`SINE`, `PULSE`, `EXP`, `PWL`,
+  `SFFM`, `AM`) are evaluated at **t = 0** for `.op` instead of being
+  rejected (user decision): explicit `DC <v>` wins (C `vsrcload.c:75-83`),
+  otherwise the transient function at `time = 0` (lines 85-91) — SINE →
+  `Vo + Va·sin(Phase)` (degrees), PULSE/EXP → first value, SFFM/AM → 0,
+  PWL → first value (interpolated for a negative first breakpoint).
+  Function names case-insensitive (`vsrc.c:17-23`), ≥ 2 arguments
+  (`vsrcpar.c:86-184`), arguments may use `.param`/`{param}` substitution;
+  paren-aware token regrouping (`SINE(0 50m 1k)` arrives whitespace-split).
+  Divergences recorded in `netlist-subset.md` "Functional sources (t=0
+  evaluation)" (defaults C derives from simulation constants). Errors:
+  `unknown source function '<name>'`, `source function '<name>' requires
+  at least 2 arguments`, `unbalanced parentheses in source value
+  '<text>'`. Unblocks LTspice decks with `SINE(...)` source values
+  (webspice `Lumex.asc` `V1 SINE(0 50m 1k)` → 0 V in `.op`, as in LTspice).
+  Contract: `netlist-subset.md` "Functional sources (t=0 evaluation)" +
+  required solver test cases 24–25 (`func_source_t0`, `func_source_dc_wins`)
+  + "S1 — errors"; `spec.md` "Functional sources"; parser unit tests
+  (`source_value_forms`, `func_*`), `err_functional_source` replaced by
+  `err_unknown_source_function`.
+- 2026-12-05 — Value tokens: trailing **letters** after a single-character
+  SI suffix are ignored as a redundant unit spelling (`10PF` = 10p = 1e-11,
+  `100nF` = 100n, `5mA` = 5m) — C-faithful via `INPevaluate`'s scale switch
+  `default: break` (`inpeval.c:143-193`), restricted to letters so
+  digit/operator/dot tails (`1k*2`, `5k.`, `1k5m`) stay errors; mid-number
+  form still wins where it matches (`1k5` = 1.5e3). Multi-character
+  `Meg`/`Mil` still must terminate the token; `1Me`/`1Mi` = 1e6 (bare `M` +
+  ignored letter tail). Unblocks LTspice decks whose `.model`/`.lib` values
+  carry a redundant unit letter (webspice `Lumex.asc` + `MaxTubes.lib`:
+  `invalid value '10PF'`). Contract: `netlist-subset.md` "Numeric values"
+  + required solver test case 23 (`suffix_trailing_junk`); `spec.md`
+  "Numeric values and units"; `value.rs` unit tests (`trailing_suffix`,
+  `multi_char_suffix`, `invalid_values`).
+- 2026-12-05 — `.model` lines accept the LTspice writing style (R7):
+  case-insensitive type tokens (`D`/`NPN`/`PNP`/`SW`) and case-insensitive
+  parameter names (rule-4 membership on the lowercased bare name; errors
+  still quote the token as written), and `(`/`)` separate tokens on `.model`
+  lines only (`D(IS=1N)` → `D`, `IS=1N`; C-faithful via `INPgetTok`,
+  `inpgtok.c:28-90`). Values keep their case (`1M` = 1e6); model names,
+  instance parameters and instance-line parameter matching stay
+  case-sensitive. `global_bjt_models` type check case-insensitive.
+  Divergence from C's `strcmp` type matching (user decision, option (a));
+  recorded in `netlist-subset.md` "S2 — divergences from C" / `spec.md`;
+  required solver test case 6 added.
+- 2026-12-05 — Built-in expression parameters (R6 addendum): `gmin`/`temp`/
+  `time`/`tnom` resolve to the LTspice defaults (1e-12/27/0/27) as a
+  case-insensitive fallback **after** the scope lookup — a user `.param`,
+  instance value, or formal default of the same name wins. Applied at both
+  resolution points (`expr::eval_inner` `Node::Param` and
+  `parser::fold_expr_params`), so `.param` expressions, `VALUE={expr}`
+  sources, and solver re-evaluations see them; unknown names keep
+  `unknown parameter '<p>' in expression`. Not applied at plain value
+  positions (`R1 1 0 {gmin}` stays `invalid value '{gmin}'`). Unblocks the
+  webspice `pot`/`pot_log` block bodies (`.param Ra=R*((Val+gmin)/100)`);
+  `.options`/`.temp` do not feed the constants (recorded divergence — ngspice's
+  built-in identifiers are `time`/`temper`/`hertz` + `e`/`pi`,
+  `inpptree.c:1341–1357`/`:187–191`). Contract: `netlist-subset.md`
+  "R6 — built-in expression parameters"; tests `t6_builtin_*` (required
+  cases 9–12) + `expr.rs` unit tests.
+- 2026-12-05 — R6 done (`docs/open-tasks.md`): `.param` expression values.
+  Shared helper `param_value(raw, scope, line)`: plain `value_with_params`
+  first (unit suffixes stay backward compatible), else `expr::parse` +
+  `expr::eval` with a voltage closure that always errors (`V(...)` has no
+  circuit context in a `.param`); a parse failure keeps the stage-1
+  `invalid value '<tok>'` error, so `1k*2` (no implicit multiplication) is
+  rejected rather than mis-reported as an unknown parameter. Top-level
+  `.param` table now resolves to a fixed point (any declaration order) with
+  `parametric cycle involving '<names>'` (alphabetical, quoted, at the line of
+  the first cycle member in deck order); cycles win over value errors.
+  `expand_x` formals resolve in two phases — instance overrides/injections
+  first, then pending defaults iteratively against globals + overrides +
+  resolved formals — so a formal default may reference an instance override or
+  a global `.param`. Unknown ref → `unknown parameter '<p>' in expression`.
+  S1 grammar extended with the multi-character suffixes `Meg`/`Mil`
+  (`inpeval.c:176–190`: `Meg` = 1e6, `Mil` = milli-inches = 2.54e-5), so
+  `.param p=1Meg` and the webspice `pot_log` `params: R=1Meg` examples are
+  valid; the suffix must directly follow the number and terminate the token
+  (`1Meg5`, `1Me`, `1Mi` rejected — stricter than C's lenient gobble). Unit
+  suffixes remain unsupported inside expression values (recorded divergence).
+  Fixed a cycle-detection bug: the reachability BFS now seeds from an item's
+  neighbors (cycle length ≥ 1), so a value error is no longer mis-reported as
+  a self-cycle. Contract: `netlist-subset.md` "R6 — `.param` expressions" +
+  S1 "Numeric values"; mirrored in `spec.md`; tests `t6_*` (8 required cases
+  + the `pot_log` integration case).
+- 2026-12-04 — R3 done (`docs/open-tasks.md`): LTspice MaxTubes support —
+  `{param}` brace substitution at value positions (same scope order as bare
+  names; braces are the only form that can reference a digit-start name;
+  unterminated `{` → its own error), plus behavioral `VALUE={expr}` E/G
+  sources in the `.op` solver (deliberate LTspice/C divergences, approved).
+  Grammar and function semantics C-verified (`inpptree-parser.y`,
+  `ptfuncs.c`, `inpptree.c`): ternary loosest, comparisons tighter than
+  `==`/`!=`, `^`/`**` = PTpowerH, MaxTubes set (`LOG`/`LN`, `EXP`, `SQRT`,
+  `PWR`/`PWRS`/`pow`, `IF`, `V(n)`, `V(n1,n2)`, `pi`/`e`); parameters folded
+  at parse time (valueless formal → has-no-value error at the `X` line;
+  unknown → `unknown parameter '<p>' in expression`); node references bound
+  against the global node set at evaluation; dotted chain names (`x1.e`) are
+  a single token (C lexer). MNA: E expr = branch-current unknown with the
+  linearized branch row; G expr adds no unknown, RHS `b[n+] −= i0`,
+  `b[n−] += i0` (row = currents leaving the node); re-evaluated each NI
+  iteration; reported currents: E → branch current (positive n+→n−),
+  G → `f` at the solution. `.op` only. Contract: `netlist-subset.md`
+  "R3 — ..." sections + `spec.md`; tests `t3_brace_*`, `t3_expr_*`
+  (required cases 1–7).
+- 2026-12-04 — R4 done (`docs/open-tasks.md`): `.include`/`.inc`/`.lib`
+  support. Text-level splice pre-pass in `parse` ahead of `logical_lines`, so
+  include errors precede all parse errors; keyword case-insensitive (first
+  token lowercased); filename = unquoted token or double-quoted string
+  (unterminated quote → `include filename missing`, C-faithful); tokens after
+  the filename ignored; `.lib` = plain include without sections. Keep model:
+  the include line stays as a one-line comment placeholder
+  `* included: <name>`, content inserted after it; error lines refer to the
+  combined post-splice deck. Resolution absolute → including-file dir → cwd;
+  cycles are errors (C recurses — recorded divergence). Contract in
+  `netlist-subset.md` ("Includes (`.include` / `.inc` / `.lib`)"), mirrored in
+  `spec.md`; 5 required test cases added (`t1b_include_*`).
+- 2026-12-04 — R5 done (`docs/open-tasks.md`): unmatched `X`-instance
+  parameters are injected into the instance's parameter scope instead of
+  erroring `unknown subcircuit parameter` (LTspice-style, approved divergence
+  from C — C discards them silently, `inp_fix_inst_line`,
+  `inpcom.c:4187-4231`). Injection is instance-local and beats a global
+  `.param`; valueless unmatched tokens behave like valueless formals
+  (global fallback, `has no value` error on body reference). Visible in the
+  body only via bare-name substitution; `{param}` braces still need R3.
+  Error row removed from `netlist-subset.md`/`spec.md`; test rows 16
+  (replaced), 28–30 added (30 cases).
+- 2026-12-04 — R2 done (`docs/open-tasks.md`): subcircuit-name and formal
+  parameter-name rules relaxed to the C rules — any non-empty
+  whitespace-free token, no character-class validation (`inp_fix_subckt`,
+  `inpcom.c:3762`), so `6N2P-EV`, `12L8GT_180V`, `TR008-12AX7LOV` are valid.
+  The `invalid subcircuit name` error is removed (unreachable; C has no such
+  error); `invalid subcircuit parameter name` now fires only on an empty
+  pname (defensive guard for a `=5` pair token; recorded as divergence).
+  `netlist-subset.md` grammar/error/test tables and the `spec.md` error
+  table updated; `t1b_bad_param_name` replaced by
+  `t1b_digit_start_param_name`, `t1b_maxtubes_style_names` added (27 cases).
+- 2026-12-04 — C-reference research for R2/R4/R5 recorded in
+  `docs/open-tasks.md` (no code change). R2: ngspice accepts digit-start and
+  hyphen subcircuit names (`gettok`, `string.c:391`; `inp_fix_subckt`,
+  `inpcom.c:3762`) — rgspice's letter-start rule is stricter than C. R4:
+  ngspice `.include` resolves absolute paths as-is and relative paths against
+  the including file's directory first (`resolve_input_path`,
+  `osdiregistry.c:108`). R5: ngspice silently discards X-instance params that
+  match no formal (`inp_fix_inst_line`, `inpcom.c:4187-4231`) and does NOT
+  inject them into the subcircuit scope — so MaxTubes.lib's `{MU}`-in-body
+  pattern needs LTspice-style injection (a documented divergence) to work.
+  Decisions on R2/R4/R5 still pending.
+- 2026-12-04 — R1 fixed (`docs/open-tasks.md`): `expand_x` now checks
+  subcircuit existence before validating the `X`-line parameter pairs, so an
+  instance of an undefined subcircuit that also carries parameters reports
+  `unknown subcircuit '<name>'` (root cause) instead of `unknown subcircuit
+  parameter '<p>'`. Error messages unchanged; ordering recorded in
+  `netlist-subset.md` ("T1b — errors"); new required test 26
+  `t1b_unknown_subckt_before_param_error` (failing test first). Full suite
+  green.
+- 2026-12-04 — T1b implemented: parse-time subcircuit expansion in
+  `rgspice-core/src/parser.rs` (single-pass recursion; duplicate-name check
+  at the second `.subckt`, name-based parameter binding, instance overrides
+  via `pname=value` on the `X` line, body `.model`/`.param` scoped per
+  instance, ground never renamed). All 25 required test cases
+  (`t1b_*` in `rgspice-core/src/tests.rs`) pass; the full suite (166 tests)
+  is green. All expected values are hand-derived (no C toolchain on this
+  host). Two contract corrections while writing the tests: row 4 expects
+  `v(x9.m)=2.5` (the internal node lives in the `out` body, chain `x9`);
+  row 6 uses a series body (`D1 a m md`, `R1 m b 1k`) so the diode actually
+  clamps (a parallel `D1 a b md` would sit across the ideal source, no
+  clamping); row 7 notes the body device keeps its token (`i(D.x2.D1)`, the
+  chain distinguishes instances). Status flipped to `done` in
+  `porting-plan.md` and above.
+- 2026-12-03 — Specified the T1b contract (subcircuits: `.subckt`/`.ends`,
+  `X` instances, formal parameters via inline `pname=value` or the
+  `params:` keyword, named instance overrides, parse-time flattening with
+  refdes-chain naming `<chain>.<name>`, per-instance model rename
+  `<chain>:<name>`, ground never renamed) in `netlist-subset.md` ("T1b —
+  subcircuits"), mirrored in `spec.md` and `porting-plan.md` (T1b status
+  `in progress`). C semantics traced in `subckt.c` (`doit`/`translate`/
+  `settrans`/`gettrans`/`translate_node_name`/`translate_inst_name`/
+  `modtranslate`/`devmodtranslate`), `inpcom.c` (pipeline, `inp_fix_subckt`,
+  `inp_get_subckt_name`, `inp_get_params`, `inp_fix_inst_line`,
+  `subckt_params_to_param`, `inp_reorder_params`) and the numparam layer
+  (`nupa_copy`/`nupa_eval`/`nupa_subcktcall`). Deliberate divergences
+  recorded: duplicate subcircuit name is an error (C silent), binding is by
+  name (C positional in numparams), body `.param` is subcircuit-local (C
+  hoists globally), recursion detected directly (C burns `MAXNEST` 21
+  passes). Implementation pending.
+- 2026-12-03 — T1a complete: controlled dependent sources (`H` ccvs, `E`
+  vcvs, `G` vccs, `F` cccs) and `.param` (simple form: `name=value`,
+  numeric + unit suffix, `;` pair separator, bare-name substitution at
+  value positions, last definition wins) per the `netlist-subset.md`
+  "T1a — …" contract. `value.rs` gains `is_param_name`/
+  `value_with_params`; the parser is two-pass with a `resolve_controls`
+  post-pass (shorted `H`/`E` check, `H`/`F` branch-source lookup with
+  forward references); `mna.rs` uses two-phase branch-slot assignment
+  (`has_branch`) and the four C-verified stamps; `op.rs` reports the
+  `H`/`E` branch currents and the derived `G`/`F` currents; `.param`
+  substitution reaches `.options`, `.model`, and instance values. 25 new
+  integration tests (138 core + 2 facade green, clippy clean). The
+  hand-computed T1a test-table values were re-derived from the C stamps
+  and corrected in `netlist-subset.md`: rows 2/3 (G/F sign — the G
+  source absorbs its current, the F source injects into node 2), row 4/6
+  (H chain — the old values used gain 2k instead of 2), row 24 (nlin H —
+  off by a factor 1e3 in `v(3)` and `i(H1)`); row 7 uses `1` (no `H`
+  suffix in the S1 value grammar); rows 20/22 netlists corrected
+  `1M` → `1k` (the stated diode values only hold with 1k); row 5 now
+  uses an `H` line so the forward-reference post-pass is actually
+  exercised (an `E` line has node control and no lookup). C cross-checks
+  against the ngspice reference remain a follow-up (no C toolchain on
+  this host).
+- 2026-12-02 — S2 complete: all five required S2 test cases pass
+  (103 core + 2 facade tests green, clippy clean, `spec.md` unchanged —
+  the public API was already the S2 surface); the S2 status in
+  `porting-plan.md` is set to `done`. C cross-checks against the ngspice
+  reference remain a follow-up (no C toolchain on this host).
+- 2026-12-02 — Implemented S2.4 (voltage-controlled switch) against the
+  `netlist-subset.md` contract: `nlin.rs` gains `SwitchState` and the
+  faithful `.op` load per `swload.c` (JCT/FIX resolution from the
+  `on`/`off` flag, FLOAT hysteresis-band state machine with the documented
+  `state1 = 0` artifact, `noncon` on FLOAT state changes only, plain
+  two-terminal conductance stamp — no rhs, no gmin, control nodes never
+  stamped); `gon = 1/ron` else 1.0 S, `goff = 1/roff` else the setup-time
+  `gmin` snapshot (model-level, immune to the `new_gmin` ladder); the
+  interim switch rejection is removed — every D/Q/S circuit now uses the
+  nonlinear solver; `i(Sn) = g·(v(n+) − v(n−))` is reported. Required test
+  4 netlist corrected to a grounded control pair (a floating `Vc` makes
+  the MNA singular; the gmin ladders would then leave a residual
+  `diagGmin` that distorts v(2), C identically) and its off-case
+  expectations fixed (v(2) ≈ 10 − 1e-8, |i(S1)| ≈ 1e-11; the previous
+  1e-8 / 1e-19 values were a slip). Added the `switch_on_off` required
+  test and switch state-machine unit tests. C cross-checks remain a
+  follow-up (no C toolchain).
+- 2026-12-02 — Implemented S2.3 (BJT npn/pnp) against the
+  `netlist-subset.md` contract: `nlin.rs` gains `BjtState` (temperature
+  setup per `bjttemp.c`: `CKTnomTemp`-based tnom, area/areab/areac scaling,
+  SPICE2 leakage compat, `tVcrit`/`tSubVcrit`) and the faithful `.op` load
+  per `bjtload.c` (JCT/FIX/FLOAT init protocol, `DEVpnjlim` limiting with
+  the `VCRIT_DISABLED = 50` fallback, `CKTgmin` in the junction/leakage/
+  substrate terms, junction and leakage currents, base charge with
+  Early/roll-off and the `nkf` branches, `.op` currents `cc`/`cb`/`g*`, and
+  the full stamp table with the C unguarded-pointer aliasing semantics);
+  prime-node collection generalized from one per diode to up to three per
+  BJT (`basePrime`/`emitPrime`/`collCX`, netlist order); `i(Qn) = m·cc`
+  is reported; the interim rejection is now switch-only (`nonlinear devices
+  are not yet supported — stage S2.4`). Added the `bjt_bias` required test
+  (hand-computed), reworked the placeholder test, and BJT unit tests (all
+  green). C cross-checks remain a follow-up (no C toolchain).
+- 2026-12-02 — Implemented S2.2 (diode level 1 + nonlinear solver) against
+  the `netlist-subset.md` contract: new `nlin.rs` with the faithful C
+  `CKTop` ladder (plain `NIiter` pass, `dynamic_gmin` → `new_gmin` or
+  `spice3_gmin`, `gillespie_src`/`spice3_src`, final `operating point did
+  not converge`), the `NIiter` protocol (JCT→FIX→FLOAT, KLU-style full
+  factorization + refactor along the stored permutation, exact-zero
+  singularity rule, `CKTnoncon` guard, rhs/rhsOld swap) and the diode
+  level-1 model (temperature formulas, breakdown fixed point, `DEVpnjlim`
+  limiting with the shifted breakdown form, knee correction, `CKTgmin` in
+  the load, `CKTdiagGmin` on every diagonal); `lu.rs` gains
+  `Factor`/`factor`/`refactor`/`solve_u`; diodes are solved in `.op`, Q/S
+  are rejected with the new interim error `nonlinear devices are not yet
+  supported — stage S2.3`; diode model `ikf`/`ikr` < `1e-28` is a
+  parse-time hard error (C warns on stderr and disables the knee
+  correction — error model). Corrected the convergence-test contract after
+  re-reading `niconv.c`: prime rows are `SP_VOLTAGE` rows and use `vntol`;
+  only branch-current rows use `abstol`. Added the three S2.2 diode tests,
+  an `ikf` parse test and LU factorization unit tests (all green). C
+  cross-checks remain a follow-up (no C toolchain).
+- 2026-12-01 — Implemented S2.1 (data model + two-pass parser) against the
+  `netlist-subset.md` contract: S2 data model (`Diode`/`Bjt`/`Switch`
+  instances; `DiodeModel`/`BjtModel`/`SwitchModel` with `s2_defaults`);
+  two-pass parser (pass 1 collects statements in line order; pass 2a
+  validates all `.model` lines — parameter rules 1–5, level dispatch,
+  model-line instance defaults — before pass 2b resolves the D/Q/S device
+  lines with leading values and instance parameters); all S2 parse error
+  strings and the two warn-and-continue warnings. `op.rs` now counts branch
+  slots over devices, reports `circuit.warnings`, and rejects nonlinear
+  circuits with the interim error `nonlinear devices are not yet supported
+  — stage S2.2` (replaced by the S2.2 solver; `spec.md` unchanged, public
+  API stable). Added 17 parser tests (85 core + 2 facade, all green) and
+  fixed three gate-time bugs: the parameter loops never advanced the token
+  cursor (an inline `=value` token re-peeked forever), `not a valid model
+  line` quotes missed the type token, and the final BJT `npn`/`pnp` type
+  was never written back.
+- 2026-12-01 — Corrected the S2 parsing contract in `netlist-subset.md`
+  after C verification of the token/flag/integer readers (`inpgtok.c`,
+  `inpgval.c`, `inpgmod.c`, `bjtsetup.c`): a numeric token in a D/Q/S node
+  position is a node name (C's "ignore a number" applies to the leading
+  value after the model); a model-line flag with an attached `=value` has
+  the value parsed, validated and discarded (C leaves it as the next token
+  — divergence recorded); integer parameters (`subs`, `tlev`, `tlevc`)
+  round instead of integrality-checking; `subs` applies the rounded value
+  only when exactly ±1, else the type default; new error rows `not a valid
+  model line: '<line>'` and `invalid model name '<tok>'`.
+- 2026-12-01 — Refined the S2 contract in `netlist-subset.md` after full C
+  verification of `cktop.c`, `niiter.c`/`niconv.c`, `dioload.c`, `bjtload.c`,
+  `bjtsetup.c`, `swload.c`, `devsup.c` and the DIO/BJT/SW parameter tables:
+  `dynamic_gmin` also sets `factor = diagGmin/gtarget` before
+  `diagGmin = gtarget` in the `< factor·gtarget` branch; `gillespie_src`
+  details (raise cap 0.01, inner gmin ladder with `noncon = 1`, end
+  `diagGmin = CKTgmin = gminstart`); diode noncon counts **every** diode in
+  JCT iterations (`Check_dio` set before dispatch, `DEVpnjlim` never called
+  there); BJT `icheck` starts at 1 so every non-off BJT counts noncon in
+  JCT, and `vrci = vbc − vbcx` is recomputed after limiting; BJT `vsub`
+  init sign corrected to `ttype·(rhsOld[subst] − rhsOld[substCon])`
+  (`bjtload.c:330-332`); switch noncon++ restricted to the FLOAT branch
+  (`swload.c:94-97`).
+- 2026-12-01 — Specified the S2 contract (nonlinear `.op`: diode level 1,
+  BJT npn/pnp, voltage-controlled switch; Newton + gmin/source-stepping
+  convergence ladder): full "S2 — …" sections in `netlist-subset.md`
+  (model statements, device lines, device semantics, solver protocol,
+  options, output, errors, required test cases, divergences from C),
+  mirrored in `spec.md` and `porting-plan.md` (S2 scope, handler files,
+  status `in progress`); implementation pending.
+- 2026-12-01 — Added `spec.md`, the consumer-facing integration spec for
+  external projects using `rgspice-sim` (dependency, public API, S1 netlist
+  language, output, errors, WASM plan). Added a maintenance rule to
+  `AGENTS.md` ("Documentation protocol") that the spec must be kept in sync
+  with any public-API / netlist-contract change.
+- 2026-12-01 — Recorded the direct-crate consumption path in
+  `porting-plan.md` ("Goal", crate table): `rgspice-sim` is depended on
+  from the companion Rust project (data-source parser + web frontend) via
+  a **path dependency** (local development; no crates.io publication for
+  now). Verified by building and running an external test crate against
+  `rgspice-sim` from outside the workspace.
+- 2026-11-14 — S1 complete: `rgspice-core` + `rgspice-sim` implement the
+  full S1 contract in `netlist-subset.md`; all 22 required test cases and
+  the error table pass (64 tests green); S1 status set to `done` in
+  `porting-plan.md`. The LU singularity test now mirrors the C reference
+  — a step is singular when the pivot is below `pivtol` ("Minimum
+  acceptable pivot", `cktsopt.c:279`; KLU itself declares a zero pivot
+  singular, `klu_kernel.c:499`) — replacing the earlier global-matrix
+  relative scale, which falsely flagged solvable small-conductance
+  circuits; `pivrel` stays stored but is unused by the full-column-pivoting
+  S1 solve (it only tunes KLU's acceptable-pivoting heuristic).
+- 2026-11-14 — Committed the port plan (`porting-plan.md`: S1–S6 + T1–T5,
+  crates, solver/ground decisions, exclusions) and the S1 contract
+  (`netlist-subset.md`: grammar, C-verified stamp/sign conventions, options
+  table, output/errors, required test cases). S1 implementation started in
+  `rgspice-core` + `rgspice-sim`.
+- 2026-11-14 — Initial documentation set: index plus high-level reference
+  write-up of the ngspice C sources (overview, layout, architecture, device
+  models, analyses, extensions).

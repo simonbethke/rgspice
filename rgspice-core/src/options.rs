@@ -1,0 +1,323 @@
+//! `.options` parsing and defaults (stage S1). Keys, types and defaults are
+//! normative in `docs/netlist-subset.md` ("S1 — options"), C-verified.
+//! From T1a: a bare defined parameter name as an option value is
+//! substituted before the option's own numeric grammar validates it.
+
+use std::collections::HashMap;
+
+use crate::error::{Error, Result};
+use crate::value::{brace_param, is_param_name};
+
+/// Options accepted in stage S1, with ngspice defaults.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Options {
+    /// Temperature (K), default 300.15; stored for S2 models.
+    pub temp: f64,
+    /// Nominal temperature for TC (K), default 300.15; stored.
+    pub tnom: f64,
+    /// Relative tolerance, default 1e-3; stored, used by S2 Newton test.
+    pub reltol: f64,
+    /// Absolute tolerance, default 1e-12; stored, used by S2 Newton test.
+    pub abstol: f64,
+    /// Node-voltage tolerance, default 1e-6; stored.
+    pub vntol: f64,
+    /// Charge tolerance, default 1e-14; stored for S3.
+    pub chgtol: f64,
+    /// Transient tolerance, default 7.0; stored for S3.
+    pub trtol: f64,
+    /// Gmin (S), default 1e-12; stored for S2.
+    pub gmin: f64,
+    /// Gshunt (S), default 0; stored for S2.
+    pub gshunt: f64,
+    /// Gmin steps, default 1; stored for S2.
+    pub gminsteps: i32,
+    /// Gmin stepping factor, default 10; stored for S2.
+    pub gminfactor: f64,
+    /// Newton iteration limit, default 100; used by S2 as `NIiter`
+    /// `maxIter` (plain pass) and as `iterlim` of the final ladder pass.
+    pub itl1: i32,
+    /// Iteration limit of the ladder `NIiter` calls (`dcTrcvMaxIter`),
+    /// default 100; used by the S2 convergence ladders.
+    pub itl2: i32,
+    /// Number of source-stepping steps, default 1 (alias key `itl6`);
+    /// used by the S2 source ladders.
+    pub srcsteps: i32,
+    /// Go directly to gmin stepping, default off; stored for S2.
+    pub noopiter: bool,
+    /// LU singularity threshold (pivot below this is rejected),
+    /// default 1e-13; **used in S1**.
+    pub pivtol: f64,
+    /// Minimum acceptable pivot ratio (KLU's acceptable-pivoting
+    /// heuristic); stored, unused by S1's full-column-pivoting LU.
+    /// Default 1e-3.
+    pub pivrel: f64,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            temp: 300.15,
+            tnom: 300.15,
+            reltol: 1e-3,
+            abstol: 1e-12,
+            vntol: 1e-6,
+            chgtol: 1e-14,
+            trtol: 7.0,
+            gmin: 1e-12,
+            gshunt: 0.0,
+            gminsteps: 1,
+            gminfactor: 10.0,
+            itl1: 100,
+            itl2: 100,
+            srcsteps: 1,
+            noopiter: false,
+            pivtol: 1e-13,
+            pivrel: 1e-3,
+        }
+    }
+}
+
+fn invalid_value(key: &str, raw: &str, line: u32) -> Error {
+    Error::at(
+        format!("invalid option value '{raw}' for key '{key}'"),
+        line,
+    )
+}
+
+/// Parse a real option value, rejecting non-finite numbers.
+/// `resolved` is the substituted parameter value (T1a), when the value
+/// was a defined bare parameter name; it is used verbatim (plain reals,
+/// no unit suffix, as for all option values).
+fn parse_real_key(key: &str, raw: &str, resolved: Option<f64>, line: u32) -> Result<f64> {
+    if let Some(v) = resolved {
+        if v.is_finite() {
+            return Ok(v);
+        }
+        return Err(invalid_value(key, raw, line));
+    }
+    let v = raw
+        .parse::<f64>()
+        .map_err(|_| invalid_value(key, raw, line))?;
+    if !v.is_finite() {
+        return Err(invalid_value(key, raw, line));
+    }
+    Ok(v)
+}
+
+/// Parse an integer option value. A substituted parameter value (T1a)
+/// must be an exact integer (`fract() == 0`) in `i32` range.
+fn parse_int_key(key: &str, raw: &str, resolved: Option<f64>, line: u32) -> Result<i32> {
+    if let Some(v) = resolved {
+        if v.fract() != 0.0 {
+            return Err(invalid_value(key, raw, line));
+        }
+        return i32::try_from(v as i64).map_err(|_| invalid_value(key, raw, line));
+    }
+    raw.parse::<i32>()
+        .map_err(|_| invalid_value(key, raw, line))
+}
+
+/// Apply one `.options` line (tokens after the keyword) to `opts`.
+///
+/// Keys are case-insensitive; unknown keys are rejected (mirrors ngspice).
+/// `params` is the `.param` table for bare-name value substitution (T1a).
+pub fn apply_opts(
+    tokens: &[String],
+    opts: &mut Options,
+    line: u32,
+    params: &HashMap<String, f64>,
+) -> Result<()> {
+    for tok in tokens {
+        let Some(eq) = tok.find('=') else {
+            return Err(Error::at(
+                format!("invalid .options entry '{tok}' (expected 'key=value')"),
+                line,
+            ));
+        };
+        let key = &tok[..eq];
+        let raw = &tok[eq + 1..];
+        if key.is_empty() || raw.is_empty() {
+            return Err(Error::at(
+                format!("invalid .options entry '{tok}' (expected 'key=value')"),
+                line,
+            ));
+        }
+        // T1a: a bare defined parameter name as the value is substituted
+        // before the option's own numeric grammar validates it; R3 adds
+        // the `{name}` brace form (unknown names fall through to the
+        // option's own grammar, like bare names).
+        let resolved = match brace_param(raw, line)? {
+            Some(name) => params.get(name).copied(),
+            None if is_param_name(raw) => params.get(raw).copied(),
+            None => None,
+        };
+        match key.to_ascii_lowercase().as_str() {
+            "temp" => opts.temp = parse_real_key(key, raw, resolved, line)?,
+            "tnom" => opts.tnom = parse_real_key(key, raw, resolved, line)?,
+            "reltol" => opts.reltol = parse_real_key(key, raw, resolved, line)?,
+            "abstol" => opts.abstol = parse_real_key(key, raw, resolved, line)?,
+            "vntol" => opts.vntol = parse_real_key(key, raw, resolved, line)?,
+            "chgtol" => opts.chgtol = parse_real_key(key, raw, resolved, line)?,
+            "trtol" => opts.trtol = parse_real_key(key, raw, resolved, line)?,
+            "gmin" => opts.gmin = parse_real_key(key, raw, resolved, line)?,
+            "gshunt" => opts.gshunt = parse_real_key(key, raw, resolved, line)?,
+            "gminsteps" => opts.gminsteps = parse_int_key(key, raw, resolved, line)?,
+            "gminfactor" => opts.gminfactor = parse_real_key(key, raw, resolved, line)?,
+            "itl1" => opts.itl1 = parse_int_key(key, raw, resolved, line)?,
+            "itl2" => opts.itl2 = parse_int_key(key, raw, resolved, line)?,
+            "srcsteps" | "itl6" => opts.srcsteps = parse_int_key(key, raw, resolved, line)?,
+            "noopiter" => {
+                let v = parse_real_key(key, raw, resolved, line)?;
+                opts.noopiter = v != 0.0;
+            }
+            "pivtol" => opts.pivtol = parse_real_key(key, raw, resolved, line)?,
+            "pivrel" => opts.pivrel = parse_real_key(key, raw, resolved, line)?,
+            _ => {
+                return Err(Error::at(
+                    format!("unknown .options key '{}'", key.to_ascii_lowercase()),
+                    line,
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn params(pairs: &[(&str, f64)]) -> HashMap<String, f64> {
+        pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
+    }
+
+    #[test]
+    fn defaults_match_ngspice() {
+        let o = Options::default();
+        assert_eq!(o.temp, 300.15);
+        assert_eq!(o.reltol, 1e-3);
+        assert_eq!(o.abstol, 1e-12);
+        assert_eq!(o.pivtol, 1e-13);
+        assert_eq!(o.pivrel, 1e-3);
+        assert_eq!(o.gminfactor, 10.0);
+        assert_eq!(o.itl1, 100);
+        assert_eq!(o.itl2, 100);
+        assert_eq!(o.srcsteps, 1);
+        assert!(!o.noopiter);
+    }
+
+    #[test]
+    fn apply_valid_keys_case_insensitive() {
+        let mut o = Options::default();
+        let t = vec![
+            "Temp=310.5".to_string(),
+            "RelTol=1e-4".to_string(),
+            "itl1=50".to_string(),
+            "itl2=33".to_string(),
+            "srcsteps=4".to_string(),
+            "noopiter=1".to_string(),
+            "pivtol=5e-14".to_string(),
+            "pivrel=1e-2".to_string(),
+            "gminsteps=4".to_string(),
+            "gminfactor=1e3".to_string(),
+            "chgtol=1e-15".to_string(),
+            "trtol=8".to_string(),
+            "tnom=298".to_string(),
+            "vntol=1e-7".to_string(),
+            "gshunt=1e-9".to_string(),
+            "gmin=2e-12".to_string(),
+        ];
+        apply_opts(&t, &mut o, 3, &HashMap::new()).unwrap();
+        assert_eq!(o.temp, 310.5);
+        assert_eq!(o.reltol, 1e-4);
+        assert_eq!(o.itl1, 50);
+        assert_eq!(o.itl2, 33);
+        assert_eq!(o.srcsteps, 4);
+        assert!(o.noopiter);
+        assert_eq!(o.pivtol, 5e-14);
+        assert_eq!(o.pivrel, 1e-2);
+        assert_eq!(o.gminsteps, 4);
+        assert_eq!(o.gminfactor, 1e3);
+        assert_eq!(o.chgtol, 1e-15);
+        assert_eq!(o.trtol, 8.0);
+        assert_eq!(o.tnom, 298.0);
+        assert_eq!(o.vntol, 1e-7);
+        assert_eq!(o.gshunt, 1e-9);
+        assert_eq!(o.gmin, 2e-12);
+    }
+
+    #[test]
+    fn itl6_alias_sets_srcsteps() {
+        let mut o = Options::default();
+        apply_opts(&["ITL6=7".to_string()], &mut o, 2, &HashMap::new()).unwrap();
+        assert_eq!(o.srcsteps, 7);
+    }
+
+    #[test]
+    fn unknown_key_is_error_with_line() {
+        let mut o = Options::default();
+        let e = apply_opts(&["bogus=1".to_string()], &mut o, 7, &HashMap::new()).unwrap_err();
+        assert_eq!(e.message, "unknown .options key 'bogus'");
+        assert_eq!(e.line, Some(7));
+    }
+
+    #[test]
+    fn malformed_entry_is_error() {
+        let mut o = Options::default();
+        let e = apply_opts(&["noequals".to_string()], &mut o, 7, &HashMap::new()).unwrap_err();
+        assert_eq!(
+            e.message,
+            "invalid .options entry 'noequals' (expected 'key=value')"
+        );
+        assert_eq!(e.line, Some(7));
+    }
+
+    #[test]
+    fn invalid_value_is_error() {
+        let mut o = Options::default();
+        let e = apply_opts(
+            &["reltol=notanumber".to_string()],
+            &mut o,
+            7,
+            &HashMap::new(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            e.message,
+            "invalid option value 'notanumber' for key 'reltol'"
+        );
+        assert_eq!(e.line, Some(7));
+    }
+
+    #[test]
+    fn non_finite_value_is_error() {
+        let mut o = Options::default();
+        let e = apply_opts(&["gmin=infinity".to_string()], &mut o, 7, &HashMap::new()).unwrap_err();
+        assert_eq!(e.message, "invalid option value 'infinity' for key 'gmin'");
+        assert_eq!(e.line, Some(7));
+    }
+
+    #[test]
+    fn param_substitution_in_option_values() {
+        let mut o = Options::default();
+        let p = params(&[("pt", 5e-14), ("steps", 4.0)]);
+        apply_opts(
+            &["pivtol=pt".to_string(), "gminsteps=steps".to_string()],
+            &mut o,
+            3,
+            &p,
+        )
+        .unwrap();
+        assert_eq!(o.pivtol, 5e-14);
+        assert_eq!(o.gminsteps, 4);
+    }
+
+    #[test]
+    fn param_non_integer_in_int_key_is_error() {
+        let mut o = Options::default();
+        let p = params(&[("s", 2.5)]);
+        let e = apply_opts(&["gminsteps=s".to_string()], &mut o, 7, &p).unwrap_err();
+        assert_eq!(e.message, "invalid option value 's' for key 'gminsteps'");
+        assert_eq!(e.line, Some(7));
+    }
+}

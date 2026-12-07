@@ -1,0 +1,13 @@
+[package]
+name = "rgspice-core"
+description = "rgspice core: netlist parsing, MNA assembly, dense LU solver, .op analysis (ngspice port)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+license-file = "../LICENSE"
+
+[lib]
+name = "rgspice_core"
+
+[dependencies]
