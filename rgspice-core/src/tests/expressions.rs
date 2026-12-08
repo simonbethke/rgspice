@@ -4,10 +4,10 @@ use super::common::{close, expect_err, nl, waveform_value};
 use crate::simulate;
 
 #[test]
-fn t3_brace_subst_global() {
+fn brace_subst_global() {
     // Row 1 (global scope): `{Rv}` in a resistor value and `{g}` in an E
     // source gain resolve from the global `.param` table; the bare-name
-    // form (T1a) coexists in the same deck.
+    // form coexists in the same deck.
     let r = simulate(".param Rv=2k\n.param g=10\n.op\nV1 1 0 5\nR1 1 0 {Rv}\nR2 1 0 Rv\nE1 2 0 1 0 {g}\nR3 2 0 1k\n")
         .unwrap();
     assert!(close(waveform_value(&r, "i(R1)"), 2.5e-3)); // 5 V / 2k (brace form)
@@ -17,7 +17,7 @@ fn t3_brace_subst_global() {
 }
 
 #[test]
-fn t3_brace_subckt_scope() {
+fn brace_subckt_scope() {
     // Row 1 (subckt scope): `{Rv}` in the body resolves with the scope
     // order — the X-line override beats the global `.param`; without an
     // override the global value is the fallback.
@@ -37,7 +37,7 @@ fn t3_brace_subckt_scope() {
 }
 
 #[test]
-fn t3_brace_formal_default() {
+fn brace_formal_default() {
     // Row 1: a subckt-local formal default referenced through braces beats
     // a global `.param` of the same name.
     let r = simulate(&nl(&[
@@ -54,7 +54,7 @@ fn t3_brace_formal_default() {
 }
 
 #[test]
-fn t3_brace_digit_start_name() {
+fn brace_digit_start_name() {
     // Row 1: braces are the only form that can reference a digit-start
     // name — the bare-name trigger requires a letter start.
     let r = simulate(&nl(&[
@@ -70,7 +70,7 @@ fn t3_brace_digit_start_name() {
 }
 
 #[test]
-fn t3_brace_unknown_global_error() {
+fn brace_unknown_global_error() {
     // Row 6 (unknown parameter, global scope): the same error as a
     // bare-name reference — `invalid value '<tok>'` with the token as
     // written.
@@ -82,7 +82,7 @@ fn t3_brace_unknown_global_error() {
 }
 
 #[test]
-fn t3_brace_valueless_formal_error() {
+fn brace_valueless_formal_error() {
     // Row 6 (unknown parameter, subckt scope): a valueless formal
     // referenced through braces reports the has-no-value error at the
     // `X` line, quoting the bare name.
@@ -101,7 +101,7 @@ fn t3_brace_valueless_formal_error() {
 }
 
 #[test]
-fn t3_brace_unterminated_error() {
+fn brace_unterminated_error() {
     // Row 6 (unterminated brace): `{name` without `}` is its own error,
     // before any lookup.
     expect_err(
@@ -112,10 +112,10 @@ fn t3_brace_unterminated_error() {
 }
 
 #[test]
-fn t3_brace_in_param_def_rejected() {
-    // R6: braces are transparent in the expression fallback, so a `{B}` in
-    // a `.param` definition resolves as the name `B` (docs "R6 —
-    // divergences"): an undefined `B` gives the unknown-parameter error,
+fn brace_in_param_def_rejected() {
+    // Braces are transparent in the expression fallback, so a `{B}` in
+    // a `.param` definition resolves as the name `B` (a recorded
+    // divergence): an undefined `B` gives the unknown-parameter error,
     // not `invalid value '{B}'`.
     expect_err(
         ".param A={B}\n.op\n",
@@ -125,8 +125,8 @@ fn t3_brace_in_param_def_rejected() {
 }
 
 #[test]
-fn t3_brace_options_value() {
-    // A brace reference works at the `.options` value position (T1a
+fn brace_options_value() {
+    // A brace reference works at the `.options` value position (param
     // substitution applies there); the resolved value passes the option's
     // own numeric grammar.
     let r = simulate(".param t=27\n.options temp={t}\n.op\nV1 1 0 5\nR1 1 0 1k\n").unwrap();
@@ -134,7 +134,7 @@ fn t3_brace_options_value() {
 }
 
 #[test]
-fn t3_brace_options_unterminated_error() {
+fn brace_options_unterminated_error() {
     // The unterminated-brace error applies at the `.options` value
     // position too.
     expect_err(
@@ -145,7 +145,7 @@ fn t3_brace_options_unterminated_error() {
 }
 
 #[test]
-fn t3_expr_e_equiv_linear() {
+fn expr_source_e_equiv_linear() {
     // Row 2: `VALUE={10*V(in)}` is numerically equivalent to the linear E
     // with gain 10. Hand-derived: v(in) = 5 pinned by V1; both outputs are
     // 50 V; each 1k load carries 50 mA out of its node, so the branch
@@ -163,8 +163,8 @@ fn t3_expr_e_equiv_linear() {
 }
 
 #[test]
-fn t3_expr_maxtubes_g() {
-    // Row 3 ("R3 — required test cases"): a behavioral G source with the
+fn expr_source_maxtubes_g() {
+    // Row 3: a behavioral G source with the
     // MaxTubes function set (`PWR` + `PWRS`) and `.param`-folded
     // exponents. Hand-derived: v(7) = 4 pinned by V1;
     // f = (PWR(4,1.5) + PWRS(4,1.5))/KG1 = (8+8)/1000 = 0.016 A flows
@@ -180,7 +180,7 @@ fn t3_expr_maxtubes_g() {
 }
 
 #[test]
-fn t3_expr_triode_log() {
+fn expr_source_triode_log() {
     // Row 4: the MaxTubes TRIODE equation form (`LOG(1+EXP(...))`) at a
     // hand-computed .op point. G1 0 out: f = 1e-3·ln(1+e²) flows ground →
     // out (n+ → n−); R1 out 0 1k carries the same current back, so
@@ -196,7 +196,7 @@ fn t3_expr_triode_log() {
 }
 
 #[test]
-fn t3_expr_ternary_if() {
+fn expr_source_ternary_if() {
     // Row 5: branch selection by ternary, `IF`, and comparison operators
     // at the operating point; v(in) = 3 pinned by V1. The four E sources
     // are loadless (branch current 0, output held at the expression value).
@@ -211,8 +211,8 @@ fn t3_expr_ternary_if() {
 }
 
 #[test]
-fn t3_expr_errors() {
-    // Row 6 (the R3 error table): each error at its source line (line 3
+fn expr_source_errors() {
+    // Row 6 (the error table): each error at its source line (line 3
     // of the respective deck).
     // Unknown function: the parser accepts any `NAME(...)`; the error
     // surfaces at evaluation time, attributed to the source line.
@@ -240,8 +240,8 @@ fn t3_expr_errors() {
         "invalid expression '1+'",
         Some(3),
     );
-    // `VALUE` without `=`: not the R3 form (the `=` must follow the
-    // keyword immediately) → the T1a arity errors.
+    // `VALUE` without `=`: not the expression form (the `=` must follow
+    // the keyword immediately) → the arity errors.
     expect_err(
         ".op\nV1 1 0 5\nE1 2 0 VALUE {10}\n",
         "'E1': missing gain",
@@ -261,11 +261,11 @@ fn t3_expr_errors() {
 }
 
 #[test]
-fn t3_expr_maxtubes_subckt() {
+fn expr_source_maxtubes_subckt() {
     // Row 7: the full MaxTubes-style path — a mini tube subcircuit with a
     // brace-valued resistor and E/G expression sources, instantiated with
     // parameters. The subckt declares no formals, so all three pairs are
-    // injected into the instance scope (R5) and resolve in both the
+    // injected into the instance scope and resolve in both the
     // `{RL}` value and the `VALUE={expr}` bodies. Two instances share the
     // subcircuit with different MU.
     //
@@ -294,7 +294,7 @@ fn t3_expr_maxtubes_subckt() {
 }
 
 #[test]
-fn t6_param_expr_mul() {
+fn param_expr_mul() {
     // Row 1: a `.param` value may be a constant expression over earlier
     // parameters; the result is usable like any plain value.
     let r = simulate(&nl(&[
@@ -313,7 +313,7 @@ fn t6_param_expr_mul() {
 }
 
 #[test]
-fn t6_param_reverse_order() {
+fn param_expr_reverse_order() {
     // Row 2: declaration order is irrelevant — the table resolves to a fixed
     // point, so `a=b` before `b=2` works.
     let r = simulate(&nl(&[
@@ -328,9 +328,9 @@ fn t6_param_reverse_order() {
 }
 
 #[test]
-fn t6_formal_default_instance_value() {
+fn param_formal_default_instance_value() {
     // Row 3: a body `.param` default may reference an instance-provided
-    // value. `a` is a port, so `params: a=5` is an R5 injection; the default
+    // value. `a` is a port, so `params: a=5` is an injection; the default
     // `x=a*2` resolves against it in phase 2 → x = 10 → 5 V / 10 Ω.
     let r = simulate(&nl(&[
         ".op",
@@ -346,7 +346,7 @@ fn t6_formal_default_instance_value() {
 }
 
 #[test]
-fn t6_formal_default_global_param() {
+fn param_formal_default_global_param() {
     // Row 4: a formal default may reference a global `.param` (phase-2 scope
     // includes globals) → x = 4*3 = 12 → 5 V / 12 Ω.
     let r = simulate(&nl(&[
@@ -364,7 +364,7 @@ fn t6_formal_default_global_param() {
 }
 
 #[test]
-fn t6_param_cycle() {
+fn param_expr_cycle() {
     // Row 5: mutually recursive parameters are a parametric cycle, reported
     // alphabetically at the line of the first cycle member in deck order.
     expect_err(
@@ -375,9 +375,9 @@ fn t6_param_cycle() {
 }
 
 #[test]
-fn t6_param_unknown_ref() {
+fn param_expr_unknown_ref() {
     // Row 6: an expression referencing an undefined parameter reports the
-    // R3 unknown-parameter wording.
+    // unknown-parameter wording.
     expect_err(
         &nl(&[".op", ".param x=zz*2"]),
         "unknown parameter 'zz' in expression",
@@ -386,15 +386,15 @@ fn t6_param_unknown_ref() {
 }
 
 #[test]
-fn t6_param_plain_suffix_unchanged() {
-    // Row 7 (backward compat): a plain S1 value with a unit suffix stays
+fn param_plain_suffix_unchanged() {
+    // Row 7 (backward compat): a plain value token with a unit suffix stays
     // valid — stage 1 accepts it unchanged.
     let r = simulate(&nl(&[".op", ".param p=1Meg", "V1 1 0 5", "R1 1 0 {p}"])).unwrap();
     assert!(close(waveform_value(&r, "i(R1)"), 5e-6));
 }
 
 #[test]
-fn t6_param_suffix_in_expr_rejected() {
+fn param_suffix_in_expr_rejected() {
     // Row 8 (recorded divergence): unit suffixes are NOT allowed inside
     // expressions — `1k*2` fails both grammars, keeping the stage-1 error.
     expect_err(
@@ -405,7 +405,7 @@ fn t6_param_suffix_in_expr_rejected() {
 }
 
 #[test]
-fn t6_param_voltage_rejected() {
+fn param_voltage_rejected() {
     // Error-table row: `V(...)` has no circuit context inside a `.param`.
     expect_err(
         &nl(&[".op", ".param x=V(1)*2"]),
@@ -415,8 +415,8 @@ fn t6_param_voltage_rejected() {
 }
 
 #[test]
-fn t6_pot_log_body_expressions() {
-    // The webspice `pot_log` block (docs "R6 — `.param` expressions"): a
+fn pot_log_body_expressions() {
+    // The webspice `pot_log` block: a
     // subcircuit whose body `.param` lines are expression formulas over
     // instance overrides. R=1Meg, Val=50 → Valmin=50.01,
     // Ra = 1e6·(0.5001)^2.7179, Rb = 1e6·(1−(0.5001)^2.7179). Port 3 ties to
@@ -448,7 +448,7 @@ fn t6_pot_log_body_expressions() {
 }
 
 #[test]
-fn t6_builtin_gmin_default() {
+fn builtin_gmin_default() {
     // Row 9: the built-in `gmin` resolves to the LTspice default 1e-12,
     // case-insensitively (`GMIN`); x = gmin·1e12 = 1 Ω, y = 1e-12 Ω.
     let r = simulate(&nl(&[
@@ -465,7 +465,7 @@ fn t6_builtin_gmin_default() {
 }
 
 #[test]
-fn t6_builtin_user_param_wins() {
+fn builtin_user_param_wins() {
     // Row 10: a user `.param` of the same name shadows the built-in —
     // gmin = 2 → y = 6 → 5 V / 6 Ω.
     let r = simulate(&nl(&[
@@ -480,7 +480,7 @@ fn t6_builtin_user_param_wins() {
 }
 
 #[test]
-fn t6_builtin_instance_scope_gmin() {
+fn builtin_instance_scope_gmin() {
     // Row 11: the webspice `pot` body — the built-in is visible in the
     // instance scope. R=100k, Val=50 → Ra = 100k·(50+1e-12)/100,
     // Rb = 100k·(1−(50+1e-12)/100); port 3 ties to ground via R3, so
@@ -508,11 +508,11 @@ fn t6_builtin_instance_scope_gmin() {
 }
 
 #[test]
-fn t6_builtin_expr_source_fold() {
-    // Row 12: the R3 parse-time fold sees the built-in too —
+fn builtin_expr_source_fold() {
+    // Row 12: the parse-time fold sees the built-in too —
     // f = gmin·1e9·V(7,0) = 1e-3·4 = 4e-3 A flows n+ → n− (node 8 → 0),
     // so v(8) = −4 V across R1 8 0 1k (sign convention as in
-    // t3_expr_maxtubes_g).
+    // expr_source_maxtubes_g).
     let r = simulate(&nl(&[
         ".op",
         "V1 7 0 4",

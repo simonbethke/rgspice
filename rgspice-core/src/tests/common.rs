@@ -114,7 +114,7 @@ pub(super) fn switch_model_of<'a>(circuit: &'a Circuit, name: &str) -> &'a Switc
     }
 }
 
-/// Join netlist lines — keeps the multi-line T1b netlists readable.
+/// Join netlist lines — keeps the multi-line netlists readable.
 pub(super) fn nl(lines: &[&str]) -> String {
     lines.join("\n")
 }

@@ -216,7 +216,7 @@ fn params_and_voltages() {
 
 #[test]
 fn builtin_expression_params() {
-    // R6 built-ins (docs "R6 — built-in expression parameters"): the
+    // Built-ins (see `netlist-subset.md`): the
     // LTspice defaults resolve on a scope miss, case-insensitively.
     assert_eq!(eval_src("gmin", &[]), 1e-12);
     assert_eq!(eval_src("GMIN", &[]), 1e-12);

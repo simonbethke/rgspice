@@ -1,4 +1,4 @@
-//! Parsed netlist data model (stages S1–S2, T1a). The grammar is normative
+//! Parsed netlist data model. The grammar is normative
 //! in `docs/netlist-subset.md`; semantics are C-verified against
 //! `ngspice-ngspice/`.
 
@@ -49,7 +49,7 @@ pub struct Element {
     pub value: f64,
     /// The `AC <v>` value, if present; parsed but ignored in `.op`.
     pub ac: Option<f64>,
-    /// Series resistance `Rser=<R>` on an `L` line (R15, LTspice-specific);
+    /// Series resistance `Rser=<R>` on an `L` line (LTspice-specific);
     /// `None` for every other kind. Always finite and >= 0; `Some(0)` is a
     /// no-op. In `.op` the branch row becomes `v(a) - v(b) = rser * i`.
     pub rser: Option<f64>,
@@ -178,7 +178,7 @@ pub struct Switch {
     pub initial_state: Option<bool>,
 }
 
-/// A current-controlled voltage source (`H`, ccvs, T1a).
+/// A current-controlled voltage source (`H`, ccvs).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cvcs {
     /// Device name as written (unique across the netlist).
@@ -196,7 +196,7 @@ pub struct Cvcs {
     pub gain: f64,
 }
 
-/// A voltage-controlled voltage source (`E`, vcvs, T1a).
+/// A voltage-controlled voltage source (`E`, vcvs).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Vvcs {
     /// Device name as written (unique across the netlist).
@@ -213,7 +213,7 @@ pub struct Vvcs {
     pub gain: f64,
 }
 
-/// A voltage-controlled current source (`G`, vccs, T1a).
+/// A voltage-controlled current source (`G`, vccs).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Vccs {
     /// Device name as written (unique across the netlist).
@@ -230,7 +230,7 @@ pub struct Vccs {
     pub gain: f64,
 }
 
-/// A current-controlled current source (`F`, cccs, T1a).
+/// A current-controlled current source (`F`, cccs).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cccs {
     /// Device name as written (unique across the netlist).
@@ -248,16 +248,16 @@ pub struct Cccs {
     pub gain: f64,
 }
 
-/// A mutual inductance coupling (`K`, R11). No nodes and no branch
+/// A mutual inductance coupling (`K`). No nodes and no branch
 /// current: in `.op` the coupled inductors are shorts and the mutual stamp
 /// scales with `CKTag[0]` = 0 (C `indload.c`/`muttemp.c`), so the coupling
-/// contributes nothing to the operating point (docs "R11" in
+/// contributes nothing to the operating point (see
 /// `netlist-subset.md`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mutual {
     /// Device name as written (unique across the netlist).
     pub name: String,
-    /// Names of the coupled `L` devices (2 or more, R16 variable-length
+    /// Names of the coupled `L` devices (2 or more, variable-length
     /// form), stored as-is — no pairwise expansion (validation-only in
     /// `.op`; expansion deferred with transient).
     pub inds: Vec<String>,
@@ -265,8 +265,8 @@ pub struct Mutual {
     pub k: f64,
 }
 
-/// A behavioral E/G source with a `VALUE={expr}` expression (R3, LTspice
-/// dialect; `.op` only — see docs "R3" in `netlist-subset.md`).
+/// A behavioral E/G source with a `VALUE={expr}` expression (LTspice
+/// dialect; `.op` only — see `netlist-subset.md`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExpressionSource {
     /// Device name as written (unique across the netlist).
@@ -288,27 +288,27 @@ pub struct ExpressionSource {
 /// One device of the netlist (fully validated).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Device {
-    /// A linear S1 element.
+    /// A linear element.
     Lin(Element),
-    /// A diode (S2, nonlinear).
+    /// A diode (nonlinear).
     Diode(Diode),
-    /// A BJT (S2, nonlinear).
+    /// A BJT (nonlinear).
     Bjt(Bjt),
-    /// A JFET (R8, nonlinear).
+    /// A JFET (nonlinear).
     Jfet(Jfet),
-    /// A voltage-controlled switch (S2, nonlinear).
+    /// A voltage-controlled switch (nonlinear).
     Switch(Switch),
-    /// A current-controlled voltage source (T1a, linear).
+    /// A current-controlled voltage source (linear).
     Cvcs(Cvcs),
-    /// A voltage-controlled voltage source (T1a, linear).
+    /// A voltage-controlled voltage source (linear).
     Vvcs(Vvcs),
-    /// A voltage-controlled current source (T1a, linear).
+    /// A voltage-controlled current source (linear).
     Vccs(Vccs),
-    /// A current-controlled current source (T1a, linear).
+    /// A current-controlled current source (linear).
     Cccs(Cccs),
-    /// A behavioral E/G source with `VALUE={expr}` (R3, nonlinear).
+    /// A behavioral E/G source with `VALUE={expr}` (nonlinear).
     Expression(ExpressionSource),
-    /// A mutual inductance coupling (R11; no stamp in `.op`).
+    /// A mutual inductance coupling (no stamp in `.op`).
     Mutual(Mutual),
 }
 
@@ -335,8 +335,8 @@ impl Device {
     /// neg, ctrl pos, ctrl neg;
     /// `E`/`G`: pos, neg, ctrl pos, ctrl neg; `H`/`F`: pos, neg — the
     /// control of an `H`/`F` is a source name, not a node; behavioral
-    /// `E`/`G` (R3): pos, neg only — nodes inside `V(...)` references are
-    /// **not** terminals; `K` (R11): none — its refs are device names).
+    /// `E`/`G`: pos, neg only — nodes inside `V(...)` references are
+    /// **not** terminals; `K`: none — its refs are device names).
     pub fn terminals(&self) -> Vec<NodeRef> {
         match self {
             Device::Lin(e) => vec![e.node_a.clone(), e.node_b.clone()],
@@ -379,7 +379,8 @@ impl Device {
 
     /// Whether the device adds a branch-current unknown to the MNA system
     /// (inductors, independent voltage sources, and the `H`/`E` controlled
-    /// voltage sources; a behavioral `E` line too, an `R3` `G` line not).
+    /// voltage sources; a behavioral `E` line too, a `VALUE={expr}` `G`
+    /// line not).
     pub fn has_branch(&self) -> bool {
         match self {
             Device::Lin(e) => matches!(e.kind, ElementKind::L | ElementKind::V),
@@ -401,13 +402,13 @@ pub enum ModelDef {
     Diode(DiodeModel),
     /// BJT model (type `npn`/`pnp`).
     Bjt(BjtModel),
-    /// JFET model (type `njf`/`pjf`, R8).
+    /// JFET model (type `njf`/`pjf`).
     Jfet(JfetModel),
     /// Voltage-controlled switch model (type `sw`).
     Switch(SwitchModel),
 }
 
-/// Diode model parameters, resolved against the S2 defaults.
+/// Diode model parameters, resolved against the ngspice defaults.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiodeModel {
     /// Saturation current (alias `js`), default 1e-14.
@@ -457,8 +458,9 @@ pub struct DiodeModel {
 }
 
 impl DiodeModel {
-    /// The S2 defaults (docs "S2 — diode model parameters").
-    pub(crate) fn s2_defaults() -> Self {
+    /// The ngspice default diode model parameters (see
+    /// `netlist-subset.md`).
+    pub(crate) fn defaults() -> Self {
         Self {
             is: 1e-14,
             n: 1.0,
@@ -484,7 +486,7 @@ impl DiodeModel {
     }
 }
 
-/// BJT model parameters, resolved against the S2 defaults.
+/// BJT model parameters, resolved against the ngspice defaults.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BjtModel {
     /// Device type: +1 (NPN) or −1 (PNP); the last `npn`/`pnp` token wins.
@@ -586,11 +588,12 @@ pub struct BjtModel {
 }
 
 impl BjtModel {
-    /// The S2 defaults (docs "S2 — BJT model parameters"). `type_` is the
+    /// The ngspice default BJT model parameters (see
+    /// `netlist-subset.md`). `type_` is the
     /// device type (+1 npn / −1 pnp); `subs` starts as the type default and
     /// is resolved against a `subs` token at parse time. `tnom` is
     /// `.options tnom` as stored (CKTnomTemp, already K when given).
-    pub(crate) fn s2_defaults(type_: i32, tnom: f64) -> Self {
+    pub(crate) fn defaults(type_: i32, tnom: f64) -> Self {
         Self {
             type_,
             subs: type_,
@@ -643,7 +646,7 @@ impl BjtModel {
     }
 }
 
-/// JFET model parameters, resolved against the S2 defaults (R8).
+/// JFET model parameters, resolved against the ngspice defaults.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JfetModel {
     /// Device type: +1 (NJF) or −1 (PJF); the last `njf`/`pjf` token wins.
@@ -708,10 +711,11 @@ pub struct JfetModel {
 }
 
 impl JfetModel {
-    /// The R8 defaults (docs "R8 — `.model … njf|pjf` parameters").
+    /// The ngspice default JFET model parameters (see
+    /// `netlist-subset.md`).
     /// `type_` is the device type (+1 njf / −1 pjf); `tnom` is
     /// `.options tnom` as stored (CKTnomTemp, already K when given).
-    pub(crate) fn s2_defaults(type_: i32, tnom: f64) -> Self {
+    pub(crate) fn defaults(type_: i32, tnom: f64) -> Self {
         Self {
             type_,
             vt0: -2.0,
@@ -748,7 +752,7 @@ impl JfetModel {
     }
 }
 
-/// Switch model parameters, resolved against the S2 defaults.
+/// Switch model parameters, resolved against the ngspice defaults.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SwitchModel {
     /// Threshold voltage, default 0.
@@ -766,8 +770,9 @@ pub struct SwitchModel {
 }
 
 impl SwitchModel {
-    /// The S2 defaults (docs "S2 — switch model parameters").
-    pub(crate) fn s2_defaults() -> Self {
+    /// The ngspice default switch model parameters (see
+    /// `netlist-subset.md`).
+    pub(crate) fn defaults() -> Self {
         Self {
             vt: 0.0,
             vh: 0.0,
@@ -787,7 +792,7 @@ pub struct Model {
     pub def: ModelDef,
 }
 
-/// One expanded `X` instance (R17, docs "R17 — Subcircuit pin currents"):
+/// One expanded `X` instance (see `netlist-subset.md`):
 /// recorded during subcircuit expansion for the `.op` pin-current report.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Instance {
@@ -800,7 +805,7 @@ pub struct Instance {
     pub pins: Vec<(String, String)>,
 }
 
-/// A fully parsed and validated netlist (stages S1–S2, T1a).
+/// A fully parsed and validated netlist.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Circuit {
     /// The `.title` text, if present.
@@ -811,13 +816,14 @@ pub struct Circuit {
     pub models: Vec<Model>,
     /// `.options`, merged over the defaults.
     pub options: Options,
-    /// Warnings (empty in stage S1; S2: diode `m <= 0`, BJT `is <= 0`).
+    /// Warnings (empty in the linear path; nonlinear: diode `m <= 0`,
+    /// BJT `is <= 0`).
     pub warnings: Vec<String>,
     /// Whether `.op` was declared.
     pub has_op: bool,
     /// The 1-based line number of `.op`, when present.
     pub op_line: Option<u32>,
     /// The expanded `X` instances in expansion order (a nested instance
-    /// follows its parent); R17 pin currents.
+    /// follows its parent); used for the pin currents.
     pub instances: Vec<Instance>,
 }

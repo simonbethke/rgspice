@@ -39,9 +39,9 @@ pub(crate) struct NonlinearCircuit {
     pub(super) jfets: Vec<JfetState>,
     /// Switch states in netlist order.
     pub(super) switches: Vec<SwitchState>,
-    /// R3 behavioral expression sources in netlist order.
+    /// Behavioral expression sources in netlist order.
     pub(super) expressions: Vec<ExpressionState>,
-    /// First expression-evaluation error (R3): set by `load_expressions` on an
+    /// First expression-evaluation error: set by `load_expressions` on an
     /// `f`-evaluation failure; aborts the iteration (`niiter`) and is
     /// reported by `solve` before the convergence check.
     pub(super) eval_error: Option<Error>,
@@ -88,7 +88,7 @@ pub(crate) struct NonlinearCircuit {
     pub(super) noopiter: bool,
     /// `iterno` of the last `niiter` call.
     pub(super) iters: i64,
-    /// R18 bench timing breakdown (test builds only).
+    /// Bench timing breakdown (test builds only).
     #[cfg(test)]
     pub(super) bench: BenchCounters,
 }
@@ -348,9 +348,9 @@ impl NonlinearCircuit {
                     });
                 }
                 Device::Expression(source) => {
-                    // R3: the branch row of an E source shifts by the
+                    // The branch row of an E source shifts by the
                     // prime count (full-system coordinates).
-                    // R18: cache the Jacobian ASTs for the referenced
+                    // Cache the Jacobian ASTs for the referenced
                     // nodes (in `node_names` order so `jsum` accumulates
                     // identically); see the `ExpressionState::jacs` doc comment.
                     let mut refs: Vec<String> = Vec::new();
@@ -485,7 +485,7 @@ impl NonlinearCircuit {
         self.b = b;
     }
 
-    /// Stamp the R3 expression sources (docs "R3 — Newton"): per source,
+    /// Stamp the expression sources (see `netlist-subset.md`): per source,
     /// `f` is evaluated at the previous iterate (`rhs_old`) and the
     /// Jacobian row `J_k = ∂f/∂v_k` analytically for every node. An
     /// `f`-evaluation error is stored in `eval_error` and aborts the load
@@ -501,7 +501,7 @@ impl NonlinearCircuit {
     ///   (linearization of `v(a) − v(b) = f`).
     /// - **G source**: `a[pos][k] += J_k`, `a[neg][k] −= J_k`,
     ///   `i0 = f − Σ J_k·v_k_old`, `b[pos] −= i0`, `b[neg] += i0` (the
-    ///   linear `f = gain·(v(cp) − v(cn))` reproduces the T1a Vccs
+    ///   linear `f = gain·(v(cp) − v(cn))` reproduces the Vccs
     ///   g-stamp with `i0 = 0`; row *k* = currents leaving node *k*, so
     ///   the source current `i0` leaves `pos` and enters `neg`).
     fn load_expressions(&mut self, rhs_old: &[f64], a: &mut lu::Dense, b: &mut [f64]) {
@@ -513,7 +513,7 @@ impl NonlinearCircuit {
                     return;
                 }
             };
-            // The Jacobian row at the previous iterate. R18: only the
+            // The Jacobian row at the previous iterate. Only the
             // referenced nodes (cached in `x.jacs`, in `node_names` order)
             // contribute; all others give a ±0.0 entry that is a bit no-op
             // (see the `ExpressionState::jacs` doc comment).
@@ -535,7 +535,7 @@ impl NonlinearCircuit {
                 }
             }
             let i0 = f - jsum;
-            // R17: keep the constant part of the last load's linearization
+            // Keep the constant part of the last load's linearization
             // for the `G` terminal-current report.
             x.i0 = i0;
             if x.is_v {

@@ -4,7 +4,7 @@ use super::common::{close, expect_parse_err, jfet_of, nl, parsed, waveform_value
 use crate::simulate;
 
 #[test]
-fn t8_jfet_njf_saturation() {
+fn jfet_njf_saturation() {
     // Row 1: NJF, vgs = −2, vto = −3 → vgst = 1; vgd = −5, vds = 3.
     // vgst (1) < vds (3) → saturation. b = 1, b_fac = (1−b)/(pb−vt0) = 0
     // → cdrain = beta·vgst²·(b + 0) = 1e-4·1·1 = 1e-4.
@@ -23,7 +23,7 @@ fn t8_jfet_njf_saturation() {
 }
 
 #[test]
-fn t8_jfet_njf_linear() {
+fn jfet_njf_linear() {
     // Row 2: vgs = −2 → vgst = 1; vgd = −2.5, vds = 0.5. vgst (1) >= vds
     // (0.5) → linear region. apart = 2b = 2 (b_fac = 0);
     // cpart = vds·(vds·(0 − b) + vgst·apart) = 0.5·(−0.5 + 2) = 0.75
@@ -40,7 +40,7 @@ fn t8_jfet_njf_linear() {
 }
 
 #[test]
-fn t8_jfet_njf_inverse() {
+fn jfet_njf_inverse() {
     // Row 3: drain below source → vds = −0.5 < 0 → inverse mode.
     // vgd = −1.5, vgdt = vgd − vto = 1.5; vgdt + vds = 1 >= 0 → inverse
     // linear. apart = 2b = 2; cpart = vds·(−vds·(0 − b) + vgdt·apart)
@@ -57,7 +57,7 @@ fn t8_jfet_njf_inverse() {
 }
 
 #[test]
-fn t8_jfet_cutoff() {
+fn jfet_cutoff() {
     // Row 4: vgs = −4 < vto = −3 → vgst = −1 <= 0 → cutoff (normal mode),
     // cdrain = 0; both ideal sources hold the node voltages.
     let r = simulate(&nl(&[
@@ -74,7 +74,7 @@ fn t8_jfet_cutoff() {
 }
 
 #[test]
-fn t8_jfet_pjf_polarity() {
+fn jfet_pjf_polarity() {
     // Row 5: PJF → type_ = −1 flips vgs/vgd: vgs = −(1 − 0) = −1,
     // vgd = −(1 − 0.5) = −0.5, vds = −0.5 → inverse mode; vgdt = vgd − vto
     // = 1.5, vgdt + vds = 1 >= 0 → inverse linear, cpart = −1.25 → i = −1.25e-4.
@@ -90,7 +90,7 @@ fn t8_jfet_pjf_polarity() {
 }
 
 #[test]
-fn t8_jfet_gate_diode_reverse() {
+fn jfet_gate_diode_reverse() {
     // Row 6: gate strongly reverse-biased (−5 V through the R1/R2 divider).
     // vgst = −2.5 − (−2) = −0.5 → cutoff; node 2 sits at the divider
     // midpoint (−2.5 V) and node 4 at 5 V, each up to the gmin-scale
@@ -117,7 +117,7 @@ fn t8_jfet_gate_diode_reverse() {
 }
 
 #[test]
-fn t8_jfet_rd_rs_prime_nodes() {
+fn jfet_rd_rs_prime_nodes() {
     // Row 7: RD/RS ≠ 0 → drain/source prime nodes. Series path
     // 5 V → R3(1k) → node 2 → RD(200) → channel → RS(100) → 0.
     // vgst_int = 1 − 100·i (RS feedback), vds_int ≈ 4.87 → saturation →
@@ -142,7 +142,7 @@ fn t8_jfet_rd_rs_prime_nodes() {
 }
 
 #[test]
-fn t8_jfet_no_prime_nodes_when_rd_rs_zero() {
+fn jfet_no_prime_nodes_when_rd_rs_zero() {
     // Row 8: RD/RS = 0 → no prime nodes in the matrix; the waveforms
     // contain only the external nodes (first-appearance order, v(0)
     // included) and the device currents in netlist order.
@@ -167,7 +167,7 @@ fn t8_jfet_no_prime_nodes_when_rd_rs_zero() {
 }
 
 #[test]
-fn t8_jfet_m_scaling() {
+fn jfet_m_scaling() {
     // Row 9: `m=3` scales the stamped current: i(J1) = m·cdrain = 3e-4.
     let r = simulate(&nl(&[
         ".op",
@@ -181,7 +181,7 @@ fn t8_jfet_m_scaling() {
 }
 
 #[test]
-fn t8_jfet_leading_value_area() {
+fn jfet_leading_value_area() {
     // Row 10: the leading value (first token after the model token) is the
     // area → i = 2·1e-4. An explicit `area=` is still parsed but the
     // leading value overrides it (`leading.or(area)`).
@@ -201,7 +201,7 @@ fn t8_jfet_leading_value_area() {
 }
 
 #[test]
-fn t8_jfet_off() {
+fn jfet_off() {
     // Row 11: `off=1` on the instance and the bare `off` flag both give
     // i(J1) = 0 (off forces vgs = vgd = 0 → vds = 0 → cdrain = 0).
     let r = simulate(&nl(&[
@@ -225,7 +225,7 @@ fn t8_jfet_off() {
 }
 
 #[test]
-fn t8_jfet_temperature() {
+fn jfet_temperature() {
     // Row 12: instance `temp=50` (°C) → T = 323.15 K; with TCV = 0.01 and
     // tnom = 300.15: t_threshold = −3 − 0.01·23 = −3.23, vgst = −2 −
     // (−3.23) = 1.23 → saturation i = 1e-4·1.23² = 1.5129e-4. Expected
@@ -246,7 +246,7 @@ fn t8_jfet_temperature() {
 }
 
 #[test]
-fn t8_jfet_instance_temp_dtemp_resolution() {
+fn jfet_instance_temp_dtemp_resolution() {
     // Row 13: structural check of the parse-time folding (instance wins
     // over the model default; `temp`/`dtemp` are stored independently and
     // the `temp` branch wins at solve time).
@@ -272,7 +272,7 @@ fn t8_jfet_instance_temp_dtemp_resolution() {
 }
 
 #[test]
-fn t8_jfet_model_rule3_defaults() {
+fn jfet_model_rule3_defaults() {
     // Row 14: model-line rule-3 instance defaults (first occurrence wins),
     // overridden by the instance line.
     // Model `AREA=2` default → i = 2·1e-4.
@@ -304,7 +304,7 @@ fn t8_jfet_model_rule3_defaults() {
 }
 
 #[test]
-fn t8_jfet_model_m_level_discarded() {
+fn jfet_model_m_level_discarded() {
     // Row 15: `m=` and `level=` on the model line parse and are discarded
     // (the device multiplier comes from the instance line; level 1 is the
     // only JFET module, absent/0/1 all select it).
@@ -329,7 +329,7 @@ fn t8_jfet_model_m_level_discarded() {
 }
 
 #[test]
-fn t8_jfet_short_line_error() {
+fn jfet_short_line_error() {
     // Row 16: fewer than four tokens after the name → the generic invalid
     // device line error (checked before the model lookup).
     expect_parse_err("J1 2 1", "not a valid device line: 'J1 2 1'", Some(1));
@@ -337,7 +337,7 @@ fn t8_jfet_short_line_error() {
 }
 
 #[test]
-fn t8_jfet_unknown_model_errors() {
+fn jfet_unknown_model_errors() {
     // Row 17: a wrong-type or undeclared model on the `J` line is one error
     // (`unknown model '<tok>'`; the C auto-default divergence is recorded).
     expect_parse_err(".model BJ npn\nJ1 2 1 0 BJ", "unknown model 'BJ'", Some(2));
@@ -345,7 +345,7 @@ fn t8_jfet_unknown_model_errors() {
 }
 
 #[test]
-fn t8_jfet_level2_error() {
+fn jfet_level2_error() {
     // Row 18: only level 1 is ported; any other level is rejected at parse
     // time (one message for everything, recorded divergence).
     expect_parse_err(
@@ -356,7 +356,7 @@ fn t8_jfet_level2_error() {
 }
 
 #[test]
-fn t8_jfet_unknown_param_error() {
+fn jfet_unknown_param_error() {
     // Row 19: model-line rules 4/5 quote the full token as written; the
     // instance-line rule 3 quotes the bare name. Model params are
     // case-insensitive (`vgs` ∈ JFET_MODEL_RULE4), instance params
@@ -368,7 +368,7 @@ fn t8_jfet_unknown_param_error() {
     );
     expect_parse_err(
         ".model MODJ NJF VGS=1",
-        "parameter 'VGS=1' not supported in stage S2",
+        "parameter 'VGS=1' not supported",
         Some(1),
     );
     expect_parse_err(
@@ -378,13 +378,13 @@ fn t8_jfet_unknown_param_error() {
     );
     expect_parse_err(
         ".model MODJ NJF\nJ1 2 1 0 MODJ vgs=1",
-        "parameter 'vgs=1' not supported in stage S2",
+        "parameter 'vgs=1' not supported",
         Some(2),
     );
 }
 
 #[test]
-fn t8_jfet_m_nonpositive_warning() {
+fn jfet_m_nonpositive_warning() {
     // Row 20: `m=0` → warning + reset to 1 (same rule as the `D` line);
     // the current is the unmultiplied saturation value.
     let r = simulate(&nl(&[
@@ -403,7 +403,7 @@ fn t8_jfet_m_nonpositive_warning() {
 }
 
 #[test]
-fn t8_jfet_fc_too_large_warning() {
+fn jfet_fc_too_large_warning() {
     // Row 21: `fc > 0.95` (strict) → one clamp warning per model at solve
     // time; `fc` is inert in `.op` otherwise, so the current is unchanged.
     let r = simulate(&nl(&[
@@ -432,7 +432,7 @@ fn t8_jfet_fc_too_large_warning() {
 }
 
 #[test]
-fn t8_jfet_golden_fixture() {
+fn jfet_golden_fixture() {
     // Row 22: the ngspice fixture `tests/jfet/jfet_vds-vgs.cir` (2N4221 at
     // the `.op` point VD=25, VG=-2; the fixture's `.dc`/`.print` are not
     // supported, so this is the same netlist in `.op` form). RD=200 puts a

@@ -86,7 +86,7 @@ pub(crate) struct BjtState {
     /// `nkf`; `None` when unset (the C `nkfGiven == 0` branch).
     pub(super) nkf: Option<f64>,
     /// `tcollCond` / `temitCond` / `rbpi` (`tbaseResist`, since
-    /// `tminBaseResist = 0` in S2).
+    /// `tminBaseResist = 0` in rgspice).
     pub(super) tcoll: f64,
     pub(super) temit: f64,
     pub(super) rbpi: f64,
@@ -348,7 +348,7 @@ impl BjtState {
         // `.op` currents and conductances (cex = cbe, gex = gbe).
         let cc = (cbe - cbc) / qb - cbc / self.beta_r - cbcn;
         let cb = cbe / self.beta_f + cben + cbc / self.beta_r + cbcn;
-        // tminBaseResist = 0 in S2 (no `irb` half-resistance branch).
+        // tminBaseResist = 0 in rgspice (no `irb` half-resistance branch).
         let mut gx = self.rbpi / qb;
         if gx != 0.0 {
             gx = 1.0 / gx;

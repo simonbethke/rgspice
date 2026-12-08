@@ -7,7 +7,7 @@ use super::{flag_value, rejoin, split_token, LineKind, ParamContext, Tokens};
 /// Degrees Celsius to kelvin (CtoK).
 const C_TO_K: f64 = 273.15;
 
-/// A model name matches `[A-Za-z0-9_.]+`; from T1b, an expanded body model
+/// A model name matches `[A-Za-z0-9_.]+`; an expanded body model
 /// also carries the instance-chain prefix separated by `:`
 /// (`modtranslate`, `subckt.c:1786`).
 pub(crate) fn is_valid_model_name(name: &str) -> bool {
@@ -31,10 +31,7 @@ pub(crate) fn level_from_value(v: f64) -> i32 {
 /// Model-line rules 4 and 5 (the full token as written is quoted).
 fn model_rule45(token: &str, bare: &str, rule4: &[&str], line: u32) -> Error {
     if rule4.contains(&bare) {
-        Error::at(
-            format!("parameter '{token}' not supported in stage S2"),
-            line,
-        )
+        Error::at(format!("parameter '{token}' not supported"), line)
     } else {
         Error::at(format!("unrecognized parameter '{token}'"), line)
     }
@@ -56,8 +53,8 @@ fn set_first_bool(target: &mut Option<bool>, value: bool) {
 }
 
 /// Parse one `.model` line: the type token dispatches, the parameter loop
-/// resolves against the S2 defaults (parameter classification, docs
-/// "S2 — model statements").
+/// resolves against the ngspice defaults (parameter classification, see
+/// `netlist-subset.md`).
 pub(crate) fn parse_model(
     name: &str,
     rest: &[String],
@@ -69,7 +66,7 @@ pub(crate) fn parse_model(
     let Some(typ_tok) = rest.first() else {
         return Err(Error::at(format!("not a valid model line: '{name}'"), line));
     };
-    // The type token matches case-insensitively (R7, divergence from the C
+    // The type token matches case-insensitively (divergence from the C
     // `strcmp`); sub-parsers and error messages get the token as written.
     match typ_tok.to_ascii_lowercase().as_str() {
         "d" => parse_model_diode(name, typ_tok.as_str(), &rest[1..], line, param_ctx),
@@ -99,13 +96,13 @@ fn parse_model_diode(
     param_ctx: &ParamContext,
 ) -> Result<ModelDef> {
     let line_str = rejoin(&format!("{name} {type_tok}"), params);
-    let mut d = DiodeModel::s2_defaults();
+    let mut d = DiodeModel::defaults();
     let mut level: Option<i32> = None;
     let mut tokens = Tokens::new(params, line, &line_str, LineKind::Model, param_ctx);
     while let Some(token) = tokens.peek() {
         let (bare, inline) = split_token(token);
         tokens.advance();
-        // Parameter names match case-insensitively (R7); rule 4/5 errors
+        // Parameter names match case-insensitively); rule 4/5 errors
         // still quote the token as written (`model_rule45` takes `token`).
         let bare_lc = bare.to_ascii_lowercase();
         match bare_lc.as_str() {
@@ -143,7 +140,7 @@ fn parse_model_diode(
         }
     }
     // C warns on stderr and disables the knee correction; rgspice: hard
-    // error (docs "S2 — errors"). Strict `<`: `1e-28` itself is accepted.
+    // error (see `netlist-subset.md`). Strict `<`: `1e-28` itself is accepted.
     if let Some(v) = d.ikf {
         if v < 1e-28 {
             return Err(Error::at(format!("ikf too small in model '{name}'"), line));
@@ -156,7 +153,7 @@ fn parse_model_diode(
     }
     match level {
         Some(lv) if lv != 1 => Err(Error::at(
-            format!("diode model level {lv} not supported in stage S2"),
+            format!("diode model level {lv} not supported"),
             line,
         )),
         _ => Ok(ModelDef::Diode(d)),
@@ -179,14 +176,14 @@ fn parse_model_bjt(
     } else {
         1
     };
-    let mut m = BjtModel::s2_defaults(type_, opts.tnom);
+    let mut m = BjtModel::defaults(type_, opts.tnom);
     let mut level: Option<i32> = None;
     let mut subs_raw: Option<i32> = None;
     let mut tokens = Tokens::new(params, line, &line_str, LineKind::Model, param_ctx);
     while let Some(token) = tokens.peek() {
         let (bare, inline) = split_token(token);
         tokens.advance();
-        // Parameter names match case-insensitively (R7); errors quote `token`.
+        // Parameter names match case-insensitively); errors quote `token`.
         let bare_lc = bare.to_ascii_lowercase();
         match bare_lc.as_str() {
             "npn" => {
@@ -242,10 +239,7 @@ fn parse_model_bjt(
             "tlev" | "tlevc" => {
                 let v = tokens.int(inline)?;
                 if v != 0 {
-                    return Err(Error::at(
-                        format!("parameter '{token}' must be 0 in stage S2"),
-                        line,
-                    ));
+                    return Err(Error::at(format!("parameter '{token}' must be 0"), line));
                 }
             }
             "level" => {
@@ -283,15 +277,12 @@ fn parse_model_bjt(
         None | Some(0) | Some(1) | Some(2) => {}
         Some(lv) if lv == 4 || lv == 9 => {
             return Err(Error::at(
-                format!("model level {lv} (VBIC) not supported in stage S2"),
+                format!("model level {lv} (VBIC) not supported"),
                 line,
             ));
         }
         Some(lv) => {
-            return Err(Error::at(
-                format!("model level {lv} not supported in stage S2"),
-                line,
-            ));
+            return Err(Error::at(format!("model level {lv} not supported"), line));
         }
     }
     if m.is <= 0.0 {
@@ -301,7 +292,7 @@ fn parse_model_bjt(
     Ok(ModelDef::Bjt(m))
 }
 
-/// Parse one JFET model line (type `njf`/`pjf`, R8).
+/// Parse one JFET model line (type `njf`/`pjf`).
 fn parse_model_jfet(
     type_tok: &str,
     name: &str,
@@ -316,13 +307,13 @@ fn parse_model_jfet(
     } else {
         1
     };
-    let mut m = JfetModel::s2_defaults(type_, opts.tnom);
+    let mut m = JfetModel::defaults(type_, opts.tnom);
     let mut level: Option<i32> = None;
     let mut tokens = Tokens::new(params, line, &line_str, LineKind::Model, param_ctx);
     while let Some(token) = tokens.peek() {
         let (bare, inline) = split_token(token);
         tokens.advance();
-        // Parameter names match case-insensitively (R7); errors quote `token`.
+        // Parameter names match case-insensitively); errors quote `token`.
         let bare_lc = bare.to_ascii_lowercase();
         match bare_lc.as_str() {
             "njf" => {
@@ -380,8 +371,8 @@ fn parse_model_jfet(
             _ => return Err(model_rule45(token, &bare_lc, JFET_MODEL_RULE4, line)),
         }
     }
-    // Post-loop: final type (last flag wins), then the level dispatch (R8:
-    // only absent/0/1 select the JFET module; one message for everything
+    // Post-loop: final type (last flag wins), then the level dispatch
+    // (only absent/0/1 select the JFET module; one message for everything
     // else — recorded divergence from C's separate JFET2/other errors).
     m.type_ = type_;
     match level {
@@ -405,12 +396,12 @@ fn parse_model_switch(
     param_ctx: &ParamContext,
 ) -> Result<ModelDef> {
     let line_str = rejoin(&format!("{name} {type_tok}"), params);
-    let mut m = SwitchModel::s2_defaults();
+    let mut m = SwitchModel::defaults();
     let mut tokens = Tokens::new(params, line, &line_str, LineKind::Model, param_ctx);
     while let Some(token) = tokens.peek() {
         let (bare, inline) = split_token(token);
         tokens.advance();
-        // Parameter names match case-insensitively (R7); errors quote `token`.
+        // Parameter names match case-insensitively); errors quote `token`.
         let bare_lc = bare.to_ascii_lowercase();
         match bare_lc.as_str() {
             "sw" => flag_value(inline, param_ctx, line)?,
@@ -436,7 +427,7 @@ fn parse_model_switch(
 }
 
 /// Diode model line, rule 4: the C diode parameter table (model and
-/// instance, aliases included) outside the S2 set.
+/// instance, aliases included) outside the accepted set.
 const DIODE_MODEL_RULE4: &[&str] = &[
     "jsw",
     "isw",
@@ -521,8 +512,8 @@ const DIODE_MODEL_RULE4: &[&str] = &[
     "sens_cplx",
 ];
 
-/// Diode instance line, rule 4: the C diode instance table outside the S2
-/// set.
+/// Diode instance line, rule 4: the C diode instance table outside the
+/// accepted set.
 pub(crate) const DIODE_INST_RULE4: &[&str] = &[
     "temp",
     "dtemp",
@@ -555,7 +546,7 @@ pub(crate) const DIODE_INST_RULE4: &[&str] = &[
 ];
 
 /// BJT model line, rule 4: the C BJT parameter table (model and instance,
-/// aliases included) outside the S2 set.
+/// aliases included) outside the accepted set.
 const BJT_MODEL_RULE4: &[&str] = &[
     "type",
     "irb",
@@ -693,7 +684,7 @@ const BJT_MODEL_RULE4: &[&str] = &[
     "emitterconduct",
 ];
 
-/// BJT instance line, rule 4: the C BJT instance table outside the S2 set.
+/// BJT instance line, rule 4: the C BJT instance table outside the accepted set.
 pub(crate) const BJT_INST_RULE4: &[&str] = &[
     "sens_area",
     "colnode",
@@ -743,8 +734,8 @@ pub(crate) const BJT_INST_RULE4: &[&str] = &[
     "emitterconduct",
 ];
 
-/// Switch model line, rule 4: the C switch parameter table outside the S2
-/// set.
+/// Switch model line, rule 4: the C switch parameter table outside the
+/// accepted set.
 const SWITCH_MODEL_RULE4: &[&str] = &[
     "gon",
     "goff",
@@ -757,7 +748,7 @@ const SWITCH_MODEL_RULE4: &[&str] = &[
 ];
 
 /// Switch instance line, rule 4: the C switch instance table outside the
-/// S2 set.
+/// accepted set.
 pub(crate) const SWITCH_INST_RULE4: &[&str] = &[
     "vt",
     "vh",
@@ -771,7 +762,7 @@ pub(crate) const SWITCH_INST_RULE4: &[&str] = &[
     "p",
 ];
 
-/// JFET model line, rule 4 (R8): the C JFET model-table entries outside
+/// JFET model line, rule 4: the C JFET model-table entries outside
 /// the accepted set (`type`, `gd`, `gs`) plus the read-only instance names.
 /// `is` is a valid model parameter (caught by rule 1); `temp`/`dtemp` are
 /// rule-3 defaults; `m`/`level` are rule 2.
@@ -800,7 +791,7 @@ const JFET_MODEL_RULE4: &[&str] = &[
     "p",
 ];
 
-/// JFET instance line, rule 4 (R8): the C JFET instance table outside the
+/// JFET instance line, rule 4: the C JFET instance table outside the
 /// accepted set (the read-only names only; `temp`/`dtemp`/`m`/`area`/`off`
 /// /`ic`/`ic-vds`/`ic-vgs` are accepted instance parameters).
 pub(crate) const JFET_INST_RULE4: &[&str] = &[

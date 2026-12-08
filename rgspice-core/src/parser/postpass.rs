@@ -4,9 +4,9 @@ use crate::netlist::{Circuit, Device, ElementKind};
 use super::Collector;
 
 /// A device that carries a branch current and can therefore control an
-/// `H`/`F` source (T1a; C: the `V`/`H`/`E` sources create branch nodes,
-/// docs "T1a — errors" — inductors are deliberately excluded; R3: an
-/// `E`-expression source carries a branch current too, a `G` one not).
+/// `H`/`F` source (C: the `V`/`H`/`E` sources create branch nodes —
+/// inductors are deliberately excluded; an `E`-expression source carries a
+/// branch current too, a `G` one not).
 fn is_branch_source(d: &Device) -> bool {
     match d {
         Device::Lin(el) => matches!(el.kind, ElementKind::V),
@@ -24,7 +24,7 @@ fn find_control(circuit: &Circuit, control: &str) -> Option<usize> {
         .position(|d| d.name() == control && is_branch_source(d))
 }
 
-/// Post-pass (T1a), per device in netlist order: the shorted `H`/`E`
+/// Post-pass, per device in netlist order: the shorted `H`/`E`
 /// check (C: `ccvsset.c:34-39`, `vcvsset.c:35-39`) and the `H`/`F`
 /// control-source lookup (C: `ccvsset.c:45-50`, `cccsset.c:36-41`).
 /// Forward references are valid; `device_lines[i]` is the 1-based netlist
@@ -97,11 +97,11 @@ pub(crate) fn resolve_controls(
     Ok(())
 }
 
-/// Post-pass (R11/R16), per `K` device in netlist order: check that every
+/// Post-pass, per `K` device in netlist order: check that every
 /// coupled reference names an inductor (`L`) that exists in the flattened circuit
 /// (forward references are valid, like the `H`/`F` control refs; C checks
 /// the inductor list at load time, `muttemp.c`). The check is validation-only
-/// — the coupling is inert in `.op` anyway (docs "R11"). In collect mode an
+/// — the coupling is inert in `.op` anyway. In collect mode an
 /// unknown or non-`L` reference is recorded and the `K` device stays in the
 /// circuit (a no-op either way); the phase-2 internal error stays `Err` in
 /// both modes.

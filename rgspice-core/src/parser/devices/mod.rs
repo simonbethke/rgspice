@@ -1,6 +1,6 @@
 //! Netlist device-line handling: the [`device`] dispatch over the
-//! classified device prefix plus the per-family builders — the linear S1
-//! elements (`linear.rs`), the nonlinear S2/R8 devices (`nonlinear.rs`)
+//! classified device prefix plus the per-family builders — the linear
+//! elements (`linear.rs`), the nonlinear devices (`nonlinear.rs`)
 //! and the controlled sources (`controlled.rs`). Normative contract:
 //! `docs/netlist-subset.md`.
 
@@ -62,7 +62,7 @@ pub(crate) fn device(
     }
 }
 
-/// True for a `VALUE=` token (R3, LTspice dialect): case-insensitive,
+/// True for a `VALUE=` token (LTspice dialect): case-insensitive,
 /// and the `=` must follow the keyword immediately.
 pub(crate) fn value_expression_start(token: &str) -> bool {
     starts_with_prefix_ignore_ascii_case(token, "value=")

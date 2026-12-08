@@ -1,4 +1,4 @@
-//! `VALUE={expr}` expression language for behavioral E/G sources (R3).
+//! `VALUE={expr}` expression language for behavioral E/G sources.
 //!
 //! The grammar, operator precedence, and function semantics follow the C
 //! reference B-source/numparam dialect:

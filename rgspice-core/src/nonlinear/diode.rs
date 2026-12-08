@@ -83,7 +83,7 @@ impl DiodeState {
 
     /// Per-instance temperature setup (`diotemp.c:55-279`, level 1) and the
     /// breakdown fixed point; `nbv` default = model `n`, `satCur` floored at
-    /// `EPSMIN`, no sidewall terms in S2.
+    /// `EPSMIN`, no sidewall terms (rgspice).
     pub(super) fn setup(
         dio: &Diode,
         pos: Option<usize>,
@@ -157,7 +157,7 @@ impl DiodeState {
 /// updates `vd`/`cd`/`gd`/`state0_vd` on `d`, stamps `a`/`b`, counts
 /// `noncon` (guard: `!(FIX && off)`). Instance `off` zeroes `vd` in the
 /// Jct/Fix init phases only; C's FLOAT branch has no off special case, so
-/// an off diode stamps like a normal diode in FLOAT (R9).
+/// an off diode stamps like a normal diode in FLOAT.
 pub(super) fn load_diode(
     d: &mut DiodeState,
     phase: Phase,

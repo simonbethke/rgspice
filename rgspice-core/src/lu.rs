@@ -1,12 +1,12 @@
 //! Dense LU factorization.
 //!
-//! - `solve` (stage S1): full (max-in-column) pivoting; a pivot smaller
-//!   than `pivtol` (the "Minimum acceptable pivot", `cktsopt.c:279`) is
-//!   rejected.
-//! - `factor`/`refactor`/`solve_factorized` (stage S2.2 nonlinear path): the
-//!   exact-zero KLU zero-pivot rule (`klu_kernel.c:499`) — a step is
+//! - `solve` (the linear path): full (max-in-column) pivoting; a pivot
+//!   smaller than `pivtol` (the "Minimum acceptable pivot",
+//!   `cktsopt.c:279`) is rejected.
+//! - `factor`/`refactor`/`solve_factorized` (the nonlinear solver path):
+//!   the exact-zero KLU zero-pivot rule (`klu_kernel.c:499`) — a step is
 //!   singular iff its pivot is **exactly** 0.0. See
-//!   `docs/netlist-subset.md`, sections "S1 — solving" and "S2 — solver".
+//!   `docs/netlist-subset.md`.
 
 use crate::error::{Error, Result};
 
@@ -14,7 +14,7 @@ use crate::error::{Error, Result};
 /// returned `Error` is `None` (solve-time, not line-local).
 pub const SINGULAR_MSG: &str = "singular matrix in .op — a node has no DC path to the reference, or ideal voltage sources form a loop without resistance";
 
-/// Row-major dense `n × n` matrix (R18: flat storage replaces
+/// Row-major dense `n × n` matrix (flat storage replaces
 /// `Vec<Vec<f64>>` — one allocation, no per-row indirection in the LU
 /// inner loops).
 #[derive(Debug, Clone, PartialEq)]
@@ -167,7 +167,7 @@ fn eliminate_step(a: &mut Dense, b: &mut [f64], k: usize) {
     let n = a.n;
     let diag = a.get(k, k);
     // Split the flat storage: row `k` (read-only) vs. rows `k+1..n`
-    // (updated in place) — disjoint, so no row copy is needed (R18).
+    // (updated in place) — disjoint, so no row copy is needed.
     let (_, post) = a.v.split_at_mut(k * n);
     let (top_row, rest) = post.split_at_mut(n);
     let top = &top_row[(k + 1)..];
@@ -294,8 +294,8 @@ mod tests {
         assert_eq!(e.message, SINGULAR_MSG);
     }
 
-    /// Solve `A x = b` by the one-shot S1 path (reference for the tests
-    /// below).
+    /// Solve `A x = b` by the one-shot linear path (reference for the
+    /// tests below).
     fn ref_solve(a: Vec<Vec<f64>>, b: Vec<f64>) -> Vec<f64> {
         solve(Dense::from_rows(&a), b, 0.0).unwrap()
     }

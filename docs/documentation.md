@@ -69,9 +69,9 @@ held here.
 - **R8 (JFET)**: table in `netlist-subset.md`, section
   "R8 — required test cases" (22 hand-computed cases).
 - **R10 (multi-error collection)**: table in `netlist-subset.md`, section
-  "R10 — required test cases" (7 cases, `t10_*`).
+  "R10 — required test cases" (7 cases, `collect_*`).
 - **R11 (`K` mutual inductances)**: table in `netlist-subset.md`, section
-  "R11 — required test cases" (11 cases, `t11_*`).
+  "R11 — required test cases" (11 cases, `mutual_*`).
 - Later stages: added to `netlist-subset.md` as each stage is specified.
 
 The C reference's own regression suite (`ngspice-ngspice/tests/`, read-only)
@@ -82,6 +82,18 @@ is the catalog of expected behavior per device family, plus netlists under
 
 ## Changelog
 
+- 2026-12-08 — Task-history references removed from all `.rs` code (comments
+  and user-visible strings); history stays in the markdown docs only.
+  Dropped `(Rx)`/`(Tx)` markers, "stage S1/S2" wording, decision dates, and
+  `open-tasks.md`/`porting-plan.md` pointers from code comments; generic
+  `docs/netlist-subset.md` pointers kept. Test functions renamed from
+  task-prefixed to domain names (synced with the required-test tables in
+  `netlist-subset.md`/`documentation.md`); error messages containing stage
+  references renamed (synced with `spec.md`/`netlist-subset.md` and all test
+  assertions). Kept intentionally: device names in netlists/waveforms,
+  C file:line references, "Phase 1/2" solver comments, the internal
+  stage-1/stage-2 grammar-attempt references in `params.rs`/`expressions.rs`,
+  and "Row N" test-table row references. No behavior change.
 - 2026-12-08 — Mechanical split of the two largest remaining parser files.
   `rgspice-core/src/parser/subcircuits.rs` (~880 lines) →
   `rgspice-core/src/parser/subcircuits/`: `mod.rs` (shared flattening types

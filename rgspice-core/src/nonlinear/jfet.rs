@@ -9,7 +9,7 @@ use crate::lu;
 use crate::netlist::{Jfet, JfetModel};
 use crate::options::Options;
 
-/// The per-iteration state of one JFET instance (`jfetload.c`, R8).
+/// The per-iteration state of one JFET instance (`jfetload.c`).
 #[derive(Debug, Clone)]
 pub(crate) struct JfetState {
     /// Drain node (full index); `None` when grounded.
@@ -58,13 +58,13 @@ pub(crate) struct JfetState {
     /// `cdrain` of the last load (the reported current is `m·cdrain`).
     pub(super) cdrain: f64,
     /// `state0` (9 DC slots: vgs, vgd, cg, cd, cgd, gm, gds, ggs, ggd;
-    /// C order minus the charge slots, docs "R8 — divergences").
+    /// C order minus the charge slots, a recorded divergence).
     pub(super) state0: [f64; 9],
 }
 
 impl JfetState {
-    /// Preprocess one JFET instance: temperature resolution (docs "R8 —
-    /// `.op` semantics": instance `temp=` (°C) wins over `CKTtemp +
+    /// Preprocess one JFET instance: temperature resolution (instance
+    /// `temp=` (°C) wins over `CKTtemp +
     /// dtemp`; the parser has folded the model defaults in), then the
     /// C `JFETinitTemp` / `JFETinitModel` quantities at the instance
     /// temperature (`jfettemp.c:79-126`).
@@ -141,7 +141,7 @@ impl JfetState {
 /// state0 and stamps): updates the 9 DC slots and `state0` on `q`, stamps
 /// `a`/`b` (blindly, C pointer-aliasing semantics), counts `noncon`. The
 /// charge-storage block (`:403-475`) and the bypass block (`:175-205`)
-/// are inert in `.op` and not ported (docs "R8 — divergences"); off
+/// are inert in `.op` and not ported (recorded divergences); off
 /// devices force `vgs = vgd = 0` in every phase and suppress their
 /// noncon increments (recorded divergence).
 // Mirrors `load_bjt`/`load_diode`: the device state, phase, tolerances
@@ -164,7 +164,7 @@ pub(super) fn load_jfet(
     let mut cghat = 0.0;
     let mut cdhat = 0.0;
     if q.off {
-        // Divergence (docs "R8 — divergences"): off forces vgs = vgd = 0
+        // Divergence: off forces vgs = vgd = 0
         // in every phase (C zeroes them in JCT and Fix only).
         vgs = 0.0;
         vgd = 0.0;
@@ -295,8 +295,8 @@ pub(super) fn load_jfet(
     }
 
     // Equivalent drain current (`jfetload.c:402`); `cd` feeds the OP
-    // report only in C (`id = cd`); rgspice reports `m·cdrain` (docs
-    // "R8 — divergences").
+    // report only in C (`id = cd`); rgspice reports `m·cdrain` (a
+    // recorded divergence).
     let cd = cdrain - cgd;
     q.cdrain = cdrain;
 

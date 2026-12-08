@@ -1,9 +1,8 @@
 //! Modified Nodal Analysis assembly for `.op`.
 //!
 //! Stamps and the unknown ordering are normative in
-//! `docs/netlist-subset.md` ("S1 — MNA and sign conventions" and
-//! "T1a — controlled sources"), C-verified. The linear S1 elements and
-//! the T1a controlled sources are stamped here; the S2 nonlinear
+//! `docs/netlist-subset.md`, C-verified. The linear elements
+//! and the controlled sources are stamped here; the nonlinear
 //! devices are stamped by the nonlinear solver instead.
 
 use std::collections::HashMap;
@@ -12,7 +11,7 @@ use crate::netlist::{Circuit, Device, ElementKind, NodeRef};
 
 /// The assembled MNA system `A x = b`.
 pub struct System {
-    /// Coefficient matrix `A` (flat row-major, R18).
+    /// Coefficient matrix `A` (flat row-major).
     pub a: crate::lu::Dense,
     /// Right-hand side `b`.
     pub b: Vec<f64>,
@@ -21,11 +20,11 @@ pub struct System {
     pub node_names: Vec<String>,
     /// For each device, the index of its branch-current unknown (`Some`
     /// for inductors, voltage sources, and the `H`/`E` controlled voltage
-    /// sources — T1a — assigned in netlist order). The S2.1 linear path
+    /// sources — assigned in netlist order). The linear path
     /// recounts the slots locally (no panic-prone indexing); this table is
-    /// verified by the mna unit tests and is the slot map the S2.2
-    /// nonlinear solver consumes.
-    #[allow(dead_code)] // read by tests and the S2.2 solver, not the S2.1 linear path
+    /// verified by the mna unit tests and is the slot map the nonlinear
+    /// solver consumes.
+    #[allow(dead_code)] // read by tests and the nonlinear solver, not the linear path
     pub branch_x: Vec<Option<usize>>,
 }
 
@@ -56,7 +55,7 @@ pub fn assemble(c: &Circuit) -> System {
     };
 
     let n_nodes = node_names.len();
-    // T1a: branch-bearing devices are the inductors, the voltage sources,
+    // Branch-bearing devices are the inductors, the voltage sources,
     // and the controlled voltage sources `H`/`E` (`has_branch`).
     let n_branches: usize = c.devices.iter().filter(|d| d.has_branch()).count();
     let n = n_nodes + n_branches;
@@ -106,8 +105,8 @@ pub fn assemble(c: &Circuit) -> System {
                         }
                         // Inductor in `.op`: the same stamps with
                         // b[branch] = 0 (indload.c:93-95); the branch
-                        // current is the free unknown. With `Rser` (R15,
-                        // LTspice-specific, no C reference) the branch row
+                        // current is the free unknown. With `Rser`
+                        // (LTspice-specific, no C reference) the branch row
                         // becomes v(a) - v(b) = rser * i, i.e. one extra
                         // stamp on the branch column (negative, like the
                         // Cvcs control stamp above).
@@ -177,8 +176,8 @@ pub fn assemble(c: &Circuit) -> System {
                     stamp(&mut a, ib, Some(jc), -f.gain);
                 }
             }
-            // R3: an E-expression source carries the structural stamps of
-            // the branch row `v(pos) − v(neg) = VALUE` (as the T1a `E`);
+            // An E-expression source carries the structural stamps of
+            // the branch row `v(pos) − v(neg) = VALUE` (as the `E`);
             // the VALUE itself and the Jacobian are stamped per iteration
             // by the nonlinear solver (`nonlinear.rs`, mirroring the C
             // E-source load). The `b[j]` entry stays 0 here.
@@ -194,12 +193,12 @@ pub fn assemble(c: &Circuit) -> System {
                 stamp(&mut a, Some(j), ia, 1.0);
                 stamp(&mut a, Some(j), ib, -1.0);
             }
-            // S2 nonlinear devices are stamped by the solver; an R3
+            // Nonlinear devices are stamped by the solver; a
             // G-expression source has no structural stamp either (the
             // solver stamps its Jacobian and rhs per iteration). A `K`
             // mutual inductance stamps nothing in `.op`: the coupled
             // inductors are shorts and the mutual stamp scales with
-            // `CKTag[0]` = 0 (C `indload.c`/`muttemp.c`, docs "R11").
+            // `CKTag[0]` = 0 (C `indload.c`/`muttemp.c`).
             Device::Diode(_)
             | Device::Bjt(_)
             | Device::Jfet(_)

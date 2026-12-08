@@ -98,7 +98,7 @@ impl NonlinearCircuit {
     /// protocol; at most `max_iter + 1` solves (the limit is checked after
     /// the solve).
     fn niiter(&mut self, max_iter: i32) -> NiResult {
-        // R3: an expression-evaluation error from an earlier pass aborts
+        // An expression-evaluation error from an earlier pass aborts
         // every further pass (the ladders too).
         if self.eval_error.is_some() {
             return NiResult::Singular;
@@ -431,12 +431,12 @@ impl NonlinearCircuit {
     }
 }
 
-/// R17: the terminal currents of one re-stamped device: for every terminal
+/// The terminal currents of one re-stamped device: for every terminal
 /// with a row (external node), the row sum `(a·x)[r] − b[r]` — the current
 /// flowing from that node **into** the device. A grounded terminal (`None`)
 /// has no row; it receives the KCL complement (the negative sum of the
 /// known terminal currents), split evenly between all grounded terminals
-/// (docs "R17 — Subcircuit pin currents"; the split never affects a pin
+/// (see `netlist-subset.md`; the split never affects a pin
 /// current, as all grounded terminals sit on the same net).
 fn restamped_terminals(a: &lu::Dense, b: &[f64], x: &[f64], rows: &[Option<usize>]) -> Vec<f64> {
     let mut out = vec![0.0; rows.len()];
@@ -479,33 +479,33 @@ pub(crate) struct NonlinearSolution {
     pub(crate) diode_currents: Vec<f64>,
     /// BJT collector currents `m·cc` in netlist order.
     pub(crate) bjt_currents: Vec<f64>,
-    /// JFET drain currents `m·cdrain` in netlist order (docs "R8 —
-    /// divergences": not C's OP `id = cd`).
+    /// JFET drain currents `m·cdrain` in netlist order (divergence from
+    /// C: not C's OP `id = cd`).
     pub(crate) jfet_currents: Vec<f64>,
     /// Switch currents `g·(v(n+) − v(n−))` in netlist order.
     pub(crate) switch_currents: Vec<f64>,
-    /// R3 expression-source currents in netlist order: the branch current
+    /// Expression-source currents in netlist order: the branch current
     /// for an `E` source (positive n+ → n−), the expression value for a
     /// `G` source.
     pub(crate) expression_currents: Vec<f64>,
-    /// R17: per-diode terminal currents `[I(pos), I(neg)]` (current into
+    /// Per-diode terminal currents `[I(pos), I(neg)]` (current into
     /// the device), in netlist order; empty when the circuit has no `X`
     /// instance (the report does not need them).
     pub(crate) diode_terminals: Vec<[f64; 2]>,
-    /// R17: per-BJT terminal currents `[I(base), I(col), I(emit),
+    /// Per-BJT terminal currents `[I(base), I(col), I(emit),
     /// I(subst)]`, in netlist order; empty without an `X` instance.
     pub(crate) bjt_terminals: Vec<[f64; 4]>,
-    /// R17: per-JFET terminal currents `[I(drain), I(gate), I(source)]`,
+    /// Per-JFET terminal currents `[I(drain), I(gate), I(source)]`,
     /// in netlist order; empty without an `X` instance.
     pub(crate) jfet_terminals: Vec<[f64; 3]>,
-    /// R17: per-expression-source terminal currents `[I(pos), I(neg)]`
+    /// Per-expression-source terminal currents `[I(pos), I(neg)]`
     /// (an `E` source: the branch current; a `G` source: the stamped
     /// linearized output), in netlist order; empty without an `X`
     /// instance.
     pub(crate) expression_terminals: Vec<[f64; 2]>,
-    /// Solve-time warnings (R8: the `fc > 0.95` depletion-cap clamp).
+    /// Solve-time warnings (the `fc > 0.95` depletion-cap clamp).
     pub(crate) warnings: Vec<String>,
-    /// R18 bench timing breakdown (test builds only).
+    /// Bench timing breakdown (test builds only).
     #[cfg(test)]
     pub(crate) bench: BenchCounters,
 }
@@ -522,7 +522,7 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<NonlinearSolution> {
             _ => nc.ladders(),
         }
     };
-    // R3: an expression-evaluation error outranks the convergence check
+    // An expression-evaluation error outranks the convergence check
     // (the error message is the useful report).
     if let Some(e) = nc.eval_error {
         return Err(e);
@@ -542,7 +542,7 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<NonlinearSolution> {
             sw.g * (vp - vn)
         })
         .collect();
-    // R3: E sources report their branch current (positive n+ → n−); G
+    // E sources report their branch current (positive n+ → n−); G
     // sources re-evaluate the expression at the final solution.
     let mut expression_currents = Vec::with_capacity(nc.expressions.len());
     for state in &nc.expressions {
@@ -556,7 +556,7 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<NonlinearSolution> {
         };
         expression_currents.push(i);
     }
-    // R17: the subcircuit pin-current report needs every nonlinear
+    // The subcircuit pin-current report needs every nonlinear
     // device's terminal currents at the converged point. Re-stamp each
     // device into a fresh zero matrix with the final load's inputs
     // (phase/rhs_old/gmin/tolerances) and read its terminal row sums. At
@@ -565,8 +565,8 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<NonlinearSolution> {
     // re-stamp reproduces the last load's stamps bit-identically
     // (diode/BJT; the JFET limiter `dev_fetlim` is not counted in
     // `noncon` and only fires for iterate changes of ~1 V and more,
-    // pathological — docs R17). Gated on `X` instances: decks without
-    // them keep the previous cost (R18 bench).
+    // pathological — see `netlist-subset.md`). Gated on `X` instances:
+    // decks without them keep the previous cost (bench).
     let mut diode_terminals = Vec::with_capacity(nc.diodes.len());
     let mut bjt_terminals = Vec::with_capacity(nc.bjts.len());
     let mut jfet_terminals = Vec::with_capacity(nc.jfets.len());
@@ -625,7 +625,7 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<NonlinearSolution> {
                 // frozen at rhs_old, exactly as `load_expressions` stamps it).
                 // A grounded terminal has no row to read; it gets the KCL
                 // complement, and with both terminals grounded the device
-                // stamps nothing (docs R17).
+                // stamps nothing (see `netlist-subset.md`).
                 if state.pos.is_none() && state.neg.is_none() {
                     [0.0, 0.0]
                 } else {
@@ -639,7 +639,7 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<NonlinearSolution> {
             expression_terminals.push(t);
         }
     }
-    // R8: the `fc` clamp warning, computed once per model from the raw
+    // The `fc` clamp warning, computed once per model from the raw
     // model values (`fc` is inert in `.op` otherwise).
     let warnings = circuit
         .models

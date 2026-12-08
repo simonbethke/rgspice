@@ -1,7 +1,7 @@
 //! SPICE value parsing: plain reals, or a real with one embedded unit suffix
 //! (`1k5`, `100u4`, `4.7k`, `2f`, or the multi-character `1Meg`/`1Mil`) —
-//! the grammar is normative in `docs/netlist-subset.md` ("S1 — numeric
-//! values"), C-verified against ngspice's value reader.
+//! the grammar is normative in `docs/netlist-subset.md`, C-verified
+//! against ngspice's value reader.
 
 use std::collections::HashMap;
 
@@ -34,7 +34,7 @@ fn parse_real(s: &str) -> Option<f64> {
     }
 }
 
-/// Multi-character suffix (S1, C-verified `inpeval.c:176-190`): a leading
+/// Multi-character suffix (C-verified `inpeval.c:176-190`): a leading
 /// `m`/`M` at `chars[s]` followed by `eg` in any case is **mega** (1e6 —
 /// the two-letter form disambiguates from milli); followed by `il` in any
 /// case is **milli-inches** (25.4 × 1e-6, the C `expo1 − 6; mantis × 25.4`).
@@ -62,21 +62,21 @@ fn multi_suffix(chars: &[char], s: usize) -> Option<(f64, usize)> {
 /// directly after the number (`4.7k`, `-5k`) or embedded before digits
 /// (`1k5`, `1k.5`, `100u4`). Trailing ASCII letters are ignored as a
 /// redundant unit spelling — after a single-character suffix (`10PF` = 10p)
-/// and on values without any suffix (`320V` = 320, R13) — S1 "Numeric
-/// values". Anything else is an error.
+/// and on values without any suffix (`320V` = 320). Anything else is an
+/// error.
 pub fn parse_value(token: &str, line: u32) -> Result<f64> {
     let bad = || Error::at(format!("invalid value '{token}'"), line);
     let chars: Vec<char> = token.chars().collect();
     let Some(s) = chars.iter().position(|c| suffix_factor(*c).is_some()) else {
         return match parse_real(token) {
             Some(v) => Ok(v),
-            // R13 (scope (b), decided 2026-12-06): strip a trailing
+            // Strip a trailing
             // ASCII-letter run and parse the prefix (`320V` = 320; C
             // `inpeval.c:191-193` `default: break`, LTspice agrees). The
             // tail stays restricted to letters, so digit tails (`320V4`)
             // remain errors. Consequences, recorded in the docs: `1e` = 1
             // (C-faithful, empty exponent) and `1a` = 1 (LTspice-faithful;
-            // C reads `a` = 1e-18 — open decision, `open-tasks.md` R14).
+            // C reads `a` = 1e-18 — an open divergence).
             None => {
                 let end = token
                     .trim_end_matches(|c: char| c.is_ascii_alphabetic())
@@ -144,8 +144,7 @@ pub fn parse_value(token: &str, line: u32) -> Result<f64> {
 }
 
 /// True when the token is a bare parameter name: starts with an ASCII
-/// letter, then `[A-Za-z0-9_]` — the `.param` substitution trigger (T1a,
-/// docs "T1a — .param").
+/// letter, then `[A-Za-z0-9_]` — the `.param` substitution trigger.
 pub fn is_param_name(token: &str) -> bool {
     let mut chars = token.chars();
     let Some(first) = chars.next() else {
@@ -154,7 +153,7 @@ pub fn is_param_name(token: &str) -> bool {
     first.is_ascii_alphabetic() && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// The parameter name of a `{name}` brace token (R3), or `None` when the
+/// The parameter name of a `{name}` brace token, or `None` when the
 /// token is not a closed brace token. An unterminated `{` (no `}`) is its
 /// own error; trailing content after `}` makes it a plain (invalid) token.
 pub fn brace_param(token: &str, line: u32) -> Result<Option<&str>> {
@@ -175,8 +174,8 @@ pub fn brace_param(token: &str, line: u32) -> Result<Option<&str>> {
 }
 
 /// Parse a value token with `.param` substitution: a `{name}` brace token
-/// (R3) or a bare defined parameter name (T1a) is replaced by its value;
-/// otherwise the token is parsed as an S1 value (an undefined parameter
+/// or a bare defined parameter name is replaced by its value;
+/// otherwise the token is parsed as a plain value (an undefined parameter
 /// name fails with the plain `invalid value '<tok>'` error).
 pub fn value_with_params(token: &str, params: &HashMap<String, f64>, line: u32) -> Result<f64> {
     if let Some(name) = brace_param(token, line)? {
@@ -244,7 +243,7 @@ mod tests {
         assert!(close(p("7K").unwrap(), 7e3));
         assert!(close(p("8G").unwrap(), 8e9));
         assert!(close(p("9T").unwrap(), 9e12));
-        // Lowercase `g`/`t` are the same scales (R14, C-faithful
+        // Lowercase `g`/`t` are the same scales (C-faithful
         // `inpeval.c:144-151`: `case 'g': case 'G'` / `case 't': case 'T'`).
         assert!(close(p("1g").unwrap(), 1e9));
         assert!(close(p("5t").unwrap(), 5e12));
@@ -262,7 +261,7 @@ mod tests {
 
     #[test]
     fn letter_tail_no_suffix() {
-        // R13 (scope (b), decided 2026-12-06): a trailing ASCII-letter run
+        // A trailing ASCII-letter run
         // on a value without any SI suffix is ignored — `320V` = 320
         // (C `inpeval.c:191-193` `default: break`, LTspice agrees).
         assert!(close(p("320V").unwrap(), 320.0));
@@ -319,7 +318,7 @@ mod tests {
         // Only a letter tail after the scale char is ignored (`10PF`);
         // digit/operator/dot tails stay invalid. `xk`: the part before the
         // suffix must parse as a real. `320V4`: digit tail on a
-        // no-suffix value stays invalid (R13 restricts the ignored tail to
+        // no-suffix value stays invalid (the ignored tail is restricted to
         // letters); `1e`/`1a` moved to valid — see `letter_tail_no_suffix`.
         for token in [
             "", "k5", "5k.", "1k5m", "1x5", "1e999", "1..5", "1kk5", "xk", "1k*2", "320V4",

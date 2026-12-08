@@ -4,7 +4,7 @@ use super::common::{diode_model_of, diode_of, expect_err, parsed, waveform_value
 use crate::simulate;
 
 #[test]
-fn s2_diode_model_defaults() {
+fn diode_model_defaults() {
     let circuit = parsed(".model DM d");
     let m = diode_model_of(&circuit, "DM");
     assert_eq!(m.is, 1e-14);
@@ -30,7 +30,7 @@ fn s2_diode_model_defaults() {
 }
 
 #[test]
-fn s2_diode_value_forms_and_aliases() {
+fn diode_value_forms_and_aliases() {
     // `name value` and `name=value` forms.
     assert_eq!(
         diode_model_of(&parsed(".model DM d is 1e-10"), "DM").is,
@@ -65,7 +65,7 @@ fn s2_diode_value_forms_and_aliases() {
 }
 
 #[test]
-fn s2_diode_instance() {
+fn diode_instance() {
     // Leading value → area (overrides an explicit `area=`).
     assert_eq!(
         diode_of(&parsed(".model DM d\nD1 1 0 DM 2"), "D1").area,
@@ -105,7 +105,7 @@ fn s2_diode_instance() {
 }
 
 #[test]
-fn s2_diode_clamp() {
+fn diode_clamp() {
     let r = simulate(".op\nV1 1 0 5\nR1 1 2 1k\nD1 2 0 DM\n.model DM d is=1e-14 n=1").unwrap();
     // The diode clamps node 2 near its forward drop; I(D1) ≈ (5 − v2)/1k.
     let v2 = waveform_value(&r, "v(2)");
@@ -125,11 +125,11 @@ fn s2_diode_clamp() {
 }
 
 #[test]
-fn s2_diode_off_op() {
-    // Required case 7 (`diode_off_op`, netlist-subset.md "S2 — required test
-    // cases"): `off` only zeroes the Jct/Fix init; in the FLOAT phase the
-    // diode stamps like a normal diode (C-faithful, R9), so `.op` converges
-    // to the same operating point as `s2_diode_clamp`.
+fn diode_off_op() {
+    // Required case 7 (`diode_off_op`): `off` only zeroes the Jct/Fix init;
+    // in the FLOAT phase the diode stamps like a normal diode
+    // (C-faithful, recorded divergence), so `.op` converges
+    // to the same operating point as `diode_clamp`.
     let r = simulate(".op\nV1 1 0 5\nR1 1 2 1k\nD1 2 0 DM off\n.model DM d is=1e-14 n=1").unwrap();
     let v2 = waveform_value(&r, "v(2)");
     assert!((v2 - 0.6928).abs() <= 0.005, "v(2)={v2}");
@@ -138,7 +138,7 @@ fn s2_diode_off_op() {
 }
 
 #[test]
-fn s2_gmin_visible() {
+fn gmin_visible() {
     // Anode at ground, cathode through 1 MΩ: the diode's gmin term is the
     // only DC path, v2 = 5·gmin/(1e-6 + gmin) ≈ 2.5 for gmin = 1e-6.
     let r = simulate(
@@ -152,7 +152,7 @@ fn s2_gmin_visible() {
 }
 
 #[test]
-fn s2_diode_hard_convergence() {
+fn diode_hard_convergence() {
     // Zener breakdown: the fixed-point branch gives tBrkdwnV ≈ 4.3449
     // (not bv = 5), so the clamp sits at about 5.04 V with a few mA.
     let r =
@@ -168,7 +168,7 @@ fn s2_diode_hard_convergence() {
 }
 
 #[test]
-fn s2_diode_ikf_ikr_too_small() {
+fn diode_ikf_ikr_too_small() {
     // Strict `< 1e-28`: 1e-30 and 0 are rejected, 1e-28 parses. The model
     // line is line 3.
     expect_err(

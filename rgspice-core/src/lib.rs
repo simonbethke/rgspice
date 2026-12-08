@@ -1,9 +1,8 @@
 //! `rgspice-core` — netlist parsing, MNA assembly, dense LU solve, and the
-//! `.op` analysis driver (stages S1–S2: the linear direct path plus the
+//! `.op` analysis driver (the linear direct path plus the
 //! nonlinear Newton/gmin-ladder solver for D/Q/J/S devices).
 //!
-//! The normative contract is `docs/netlist-subset.md`; the plan,
-//! divergences and stage status are in `docs/porting-plan.md`.
+//! The normative contract is `docs/netlist-subset.md`.
 
 mod error;
 mod expression;

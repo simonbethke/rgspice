@@ -92,7 +92,7 @@ fn err_title_twice() {
 fn err_op_arguments() {
     expect_err(
         ".op 5V\n",
-        "unsupported arguments to '.op' (not yet implemented in stage S1)",
+        "unsupported arguments to '.op' (not yet implemented)",
         Some(1),
     );
 }
@@ -113,7 +113,7 @@ fn err_bad_node() {
 
 #[test]
 fn err_unrecognized_device() {
-    // `X` is a subcircuit-instance prefix from T1b; a truly unknown prefix
+    // `X` is a subcircuit-instance prefix; a truly unknown prefix
     // is `Y`.
     expect_err(".op\nY1 1 0 5\n", "unrecognized device 'Y1'", Some(2));
 }
@@ -158,7 +158,7 @@ fn err_unknown_source_function() {
 fn err_extra_param() {
     expect_err(
         ".op\nR1 1 0 1k tc=25\n",
-        "unsupported parameter 'tc=25' (not yet implemented in stage S1)",
+        "unsupported parameter 'tc=25' (not yet implemented)",
         Some(2),
     );
 }
@@ -198,7 +198,7 @@ fn continuation_with_comment_in_between() {
 }
 
 #[test]
-fn t10_multiple_syntax_errors_in_line_order() {
+fn collect_multiple_syntax_errors_in_line_order() {
     // Row 1: three parse errors across different classes. Collect mode sorts
     // them by deck line (not pass order): the `.foo` error is raised in pass
     // A but still lands at line 5, after the device errors at lines 2 and 3.
@@ -224,12 +224,11 @@ fn t10_multiple_syntax_errors_in_line_order() {
 }
 
 #[test]
-fn t10_three_error_classes() {
+fn collect_three_error_classes() {
     // Row 2: one error each from `.param` finalization, the JFET model
     // lookup (pass 2b) and the subcircuit expansion (Expander) — collected
     // together and sorted by deck line. `320V4`: digit tail on a
-    // no-suffix value stays invalid (R13); `1abc` would be a valid value
-    // since 2026-12-06.
+    // no-suffix value stays invalid; `1abc` would be a valid value.
     let errs = simulate_collect(&nl(&[
         ".param bad=320V4",
         "V1 1 0 5",
@@ -250,7 +249,7 @@ fn t10_three_error_classes() {
 }
 
 #[test]
-fn t10_missing_include_collected_line_numbers_deck_based() {
+fn collect_missing_include_collected_line_numbers_deck_based() {
     // Row 3: a missing include is collected and the include line becomes a
     // 1:1 comment placeholder, so the device error keeps its deck line (2).
     let errs = simulate_collect(&nl(&[".include no_such.inc", "R1 1 0 bad"]))
@@ -265,7 +264,7 @@ fn t10_missing_include_collected_line_numbers_deck_based() {
 }
 
 #[test]
-fn t10_single_error_identical_to_fail_fast() {
+fn collect_single_error_identical_to_fail_fast() {
     // Row 4: a single-error netlist produces the identical message and line
     // in both modes.
     let deck = nl(&["R1 1 0 1k", "R1 2 0 2k", "V1 1 0 5", ".op"]);
@@ -285,7 +284,7 @@ fn t10_single_error_identical_to_fail_fast() {
 }
 
 #[test]
-fn t10_solver_error_single() {
+fn collect_solver_error_single() {
     // Row 5: solver errors are not collected — a singular `.op` matrix is
     // returned as a one-element `Vec` with `line: None`.
     let errs = simulate_collect(&nl(&["I1 1 0 1m", ".op"])).expect_err("expected a solver error");
@@ -303,7 +302,7 @@ fn t10_solver_error_single() {
 }
 
 #[test]
-fn t10_fail_fast_default_unchanged() {
+fn collect_fail_fast_default_unchanged() {
     // Row 6: the row-1 deck through `simulate` still fails fast. Pass A
     // (unsupported statements) runs before pass 2b (device values), so the
     // reported error is the `.foo` statement — not `invalid value 'xyz'`.
@@ -325,7 +324,7 @@ fn t10_fail_fast_default_unchanged() {
 }
 
 #[test]
-fn t10_error_cap_50() {
+fn collect_error_cap_50() {
     // Row 7: 55 malformed device lines yield 55 distinct errors, but the
     // collected list is capped at 50 (parsing continues, the deck is
     // discarded either way).

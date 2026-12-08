@@ -4,7 +4,7 @@ use super::common::{expect_parse_err, parsed, switch_model_of, switch_of, wavefo
 use crate::simulate;
 
 #[test]
-fn s2_switch_model_defaults() {
+fn switch_model_defaults() {
     let circuit = parsed(".model SM sw");
     let m = switch_model_of(&circuit, "SM");
     assert_eq!(m.vt, 0.0);
@@ -15,7 +15,7 @@ fn s2_switch_model_defaults() {
 }
 
 #[test]
-fn s2_switch_instance() {
+fn switch_instance() {
     // `on`/`off` on the instance line: last occurrence wins.
     assert_eq!(
         switch_of(&parsed(".model SM sw\nS1 1 0 2 3 SM on off"), "S1").initial_state,
@@ -46,7 +46,7 @@ fn s2_switch_instance() {
     // Instance rule 4 (full token) / rule 3 (bare name).
     expect_parse_err(
         ".model SM sw\nS1 1 0 2 3 SM vt=1",
-        "parameter 'vt=1' not supported in stage S2",
+        "parameter 'vt=1' not supported",
         Some(2),
     );
     expect_parse_err(
@@ -64,7 +64,7 @@ fn s2_switch_instance() {
 }
 
 #[test]
-fn s2_switch_on_off() {
+fn switch_on_off() {
     // On: v_ctrl = 5 > vt = 0 → REALLY_ON (g = 1/1k): the 1k/1k divider
     // gives v(2) = 5, i(S1) = 5 mA.
     let r = simulate(

@@ -13,7 +13,7 @@ pub(crate) struct SourceSpec {
 /// `<v> AC <v>` | `AC <v>` (dc value 0), plus the functional-source form
 /// `[DC <v>] FUNC(<args>) [AC <v>]` (evaluated at t = 0 — docs
 /// "Functional sources (t=0 evaluation)"). `param_ctx` enables the `.param`
-/// bare-name substitution of the value tokens (T1a, plus the T1b formal
+/// bare-name substitution of the value tokens (plus the formal
 /// context).
 pub(crate) fn spec_source(p: &[String], param_ctx: &ParamContext, line: u32) -> Result<SourceSpec> {
     let p = group_source_parens(p, line)?;

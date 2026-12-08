@@ -233,7 +233,7 @@ pub enum DiffVar {
 }
 
 /// Collect every node name referenced by `V(n)` / `V(n1,n2)` leaves in
-/// `n`, in first-appearance order, without duplicates (R18: the Newton
+/// `n`, in first-appearance order, without duplicates (the Newton
 /// Jacobian cache precomputes derivatives only for these nodes).
 pub fn collect_node_refs(n: &Node, out: &mut Vec<String>) {
     let push = |name: &str, out: &mut Vec<String>| {

@@ -67,7 +67,7 @@ Stage status and overall plan: `porting-plan.md`.
 | `V` | ideal voltage source | `Vn a b <V>` \| `Vn a b DC <V> [AC <V>]` \| `Vn a b <V> AC <V>` \| `Vn a b AC <V>` (dc value = 0) \| `Vn a b [DC <V>] FUNC(<args>) [AC <V>]` (func evaluated at t=0, see "Functional sources (t=0 evaluation)") | `<V>` volts, may be negative; the `AC` value is parsed but **ignored in `.op`** | adds a branch-current unknown; stamps below |
 | `I` | ideal current source | same source syntax as `V` with `<I>` amps | as `V` | rhs only, no new unknown |
 
-Rejected forms (clear errors, "not yet implemented in stage S1"):
+Rejected forms (clear errors, "not yet implemented"):
 subcircuit use, controlled sources,
 MOSFET (S4), `.param` (T1),
 `.ic` (S3), `.control`.
@@ -341,9 +341,9 @@ for whole-netlist/solve errors.
 
 | condition | message (exact) |
 | --- | --- |
-| no `.op` in netlist | `no analysis specified — stage S1 supports only '.op'` |
+| no `.op` in netlist | `no analysis specified — only '.op' is supported` |
 | `.op` / `.title` given twice | `.op given more than once` / `.title given more than once` |
-| `.op` with arguments | `unsupported arguments to '.op' (not yet implemented in stage S1)` |
+| `.op` with arguments | `unsupported arguments to '.op' (not yet implemented)` |
 | `.title` without text | `'.title' requires a text argument` |
 | unsupported dot-statement | `unsupported statement '<stmt>' (not yet implemented)` |
 | no reference node among any device | `circuit has no reference node '0' (or 'gnd')` |
@@ -355,13 +355,13 @@ for whole-netlist/solve errors.
 | source value syntax invalid | `invalid source value: '<params>' (expected '<v>', 'DC <v> [AC <v>]', or '<v> AC <v>')` |
 | R/C/L value ≤ 0 or non-finite | `'<name>: resistance value must be > 0'` (likewise `capacitance`, `inductance`) |
 | `Rser` on an `L` line < 0 or non-finite (R15) | `'<name>: Rser value must be >= 0'` |
-| `Rser=` on an R/C line, or a non-`Rser` `=`-parameter at the optional 4th token of an `L` line (R15) | `unsupported parameter '<tok>' (not yet implemented in stage S1)` |
+| `Rser=` on an R/C line, or a non-`Rser` `=`-parameter at the optional 4th token of an `L` line (R15) | `unsupported parameter '<tok>' (not yet implemented)` |
 | two or more `=`-tokens on an `L` line, or an `=`-token in the value slot (R15) | `not a valid device line: '<line>'` |
 | unknown source function | `unknown source function '<name>'` (name quoted as written) |
 | source function with < 2 arguments | `source function '<name>' requires at least 2 arguments` (name quoted as written) |
 | unbalanced parentheses in a source value | `unbalanced parentheses in source value '<text>'` |
 | `m=` on any element | `multiplier 'm=' is not yet implemented` |
-| other extra named parameter | `unsupported parameter '<token>' (not yet implemented in stage S1)` |
+| other extra named parameter | `unsupported parameter '<token>' (not yet implemented)` |
 | duplicate device name | `duplicate device name '<name>'` |
 | unknown `.options` key | `unknown .options key '<key>'` |
 | malformed `.options` entry | `invalid .options entry '<tok>' (expected 'key=value')` |
@@ -465,12 +465,12 @@ readability (row 21 lists it). Row 19 deliberately lacks `.op`; rows
   values (`< 0` or `> 99`) map to 1 silently (C warns; rgspice does not).
 - BJT (`npn`/`pnp`): level 0, 1, 2 → BJT model (the C BJT code never
   references the level: all three behave as level 1); `4` or `9` →
-  `model level <n> (VBIC) not supported in stage S2`; any other →
-  `model level <n> not supported in stage S2`.
+  `model level <n> (VBIC) not supported`; any other →
+  `model level <n> not supported`.
 - Diode (`d`): C does not dispatch on diode level (`DIO_MOD_LEVEL` is stored
   at `diompar.c:22` but referenced nowhere in the diode code). rgspice
   dispatches: absent or `level=1` → diode model; any other →
-  `diode model level <n> not supported in stage S2` (documented divergence).
+  `diode model level <n> not supported` (documented divergence).
 - JFET (`njf`/`pjf`, R8): C selects the device module by level at the
   `.model` line (`INPfindLev`, `inpfindl.c:17-69`): level 0/1 → the
   `JFET` module, level 2 → `JFET2` (the Parker/Statz PS model), any
@@ -507,7 +507,7 @@ rule wins:
    (later occurrences are silently ignored).
 4. The token matches an entry (including aliases) of the device's C parameter
    table — model or instance — but is not in the S2 set →
-   `parameter '<tok>' not supported in stage S2`.
+   `parameter '<tok>' not supported`.
 5. Otherwise → `unrecognized parameter '<tok>'`.
 
 Quoting convention: `parameter '<tok>' …` and `unrecognized parameter
@@ -517,7 +517,7 @@ Quoting convention: `parameter '<tok>' …` and `unrecognized parameter
 Special cases:
 
 - `tlev`/`tlevc` on BJT model lines: accepted (IF_INTEGER) but must be 0 —
-  otherwise `parameter '<tok>' must be 0 in stage S2`. On diode model lines
+  otherwise `parameter '<tok>' must be 0`. On diode model lines
   `tlev`/`tlevc` are C-table entries outside the S2 set → rule 4.
 - `subs` (BJT): the rounded value is used only when it is exactly `1`
   (→ VERTICAL, +1) or exactly `-1` (→ LATERAL, −1); any other value
@@ -626,7 +626,7 @@ S2 set (C aliases and defaults verified against `bjt.c:87-234`,
 | `iss` | — | `0` | substrate saturation current; "given" = present on the line (even as `0`) |
 | `ns` | — | `1.0` | substrate emission coefficient |
 | `nkf` | `nk` | `0.5` | given and `> 1` → `1.0` |
-| `tlev` / `tlevc` | — | `0` | integers; must be 0 → else `parameter '<tok>' must be 0 in stage S2` |
+| `tlev` / `tlevc` | — | `0` | integers; must be 0 → else `parameter '<tok>' must be 0` |
 | `level` | — | `1` | dispatch: 0/1/2 OK, 4/9 → VBIC error, other → error |
 | `m` | — | — | parsed and discarded (rule 2; **not** a multiplier) |
 | instance defaults | `area`, `areab`, `areac`, `off`, `ic`, `icvbe`, `icvce` | — | rule 3 (`m` is rule 2, never a default) |
@@ -673,7 +673,7 @@ S2 set `on`/`off` (flags, valueless, **last occurrence wins** →
   - declared diode model → OK;
   - a declared model of another type → `unknown model '<tok>'`;
   - an undeclared token → C reads it as the (3rd) thermal node → rgspice:
-    `diode thermal (3rd) node not supported in stage S2`;
+    `diode thermal (3rd) node not supported`;
   - no token left → `not a valid device line: '<line>'` (C: default-diode-model
     fallback — divergence).
 
@@ -718,7 +718,7 @@ S2 set `on`/`off` (flags, valueless, **last occurrence wins** →
      "R8 — JFET" section) → parsed (flags valueless; reals eager, units
      allowed).
   2. In the device's C instance table (including aliases and C's read-only
-     OP-query parameters) → `parameter '<tok>' not supported in stage S2`.
+     OP-query parameters) → `parameter '<tok>' not supported`.
   3. Otherwise → `unknown instance parameter '<tok>'` (bare name; no
      numeric-silent branch — matches C).
 - `m=` as a named instance parameter is enabled on D/Q/S and J lines
@@ -1122,17 +1122,17 @@ New messages (line-local, except the last; exact strings):
 | duplicate model name | `duplicate model name '<name>'` |
 | `.model` line with fewer than 2 tokens, or a parameter missing its value | `not a valid model line: '<line>'` |
 | `.model` type outside {d, npn, pnp, sw, njf, pjf} (matched case-insensitively) | `unknown model type '<tok>'` (quoted as written) |
-| model/instance parameter in the C table but outside the S2 set | `parameter '<tok>' not supported in stage S2` |
+| model/instance parameter in the C table but outside the S2 set | `parameter '<tok>' not supported` |
 | model-line parameter not in any C table | `unrecognized parameter '<tok>'` |
 | instance-line parameter unknown | `unknown instance parameter '<tok>'` (bare name) |
 | D/Q/S/J references an undeclared or wrong-type model | `unknown model '<tok>'` |
-| 3rd (thermal) node on a D line | `diode thermal (3rd) node not supported in stage S2` |
-| BJT model level 4/9 | `model level 4 (VBIC) not supported in stage S2` (likewise 9) |
-| BJT model level otherwise unsupported | `model level <n> not supported in stage S2` |
-| diode model level ≠ 1 | `diode model level <n> not supported in stage S2` |
+| 3rd (thermal) node on a D line | `diode thermal (3rd) node not supported` |
+| BJT model level 4/9 | `model level 4 (VBIC) not supported` (likewise 9) |
+| BJT model level otherwise unsupported | `model level <n> not supported` |
+| diode model level ≠ 1 | `diode model level <n> not supported` |
 | JFET model level ∉ {absent, 0, 1} | `jfet model level <n> not supported` |
 | diode model `ikf` (or `ik`) or `ikr` < `1e-28` | `ikf too small in model '<name>'` (likewise `ikr too small in model '<name>'`) — C warns on stderr and disables the knee correction; error model: hard error |
-| `tlev`/`tlevc` ≠ 0 on a BJT model | `parameter '<tok>' must be 0 in stage S2` |
+| `tlev`/`tlevc` ≠ 0 on a BJT model | `parameter '<tok>' must be 0` |
 | all ladders failed | `operating point did not converge` (no line) |
 
 Reused S1 messages: `invalid value '<tok>'` (incl. level values and leading
@@ -1392,31 +1392,31 @@ cross-checks against the C reference are a follow-up — see
 
 | # | test | netlist (abridged) | expected |
 | --- | --- | --- | --- |
-| 1 | `t1a_vcvs_e_gain` | `V1 1 0 5` `R1 1 2 1k` `R2 2 0 1k` `E1 3 0 2 0 2` `R3 3 0 1k` | v(2) = 2.5; v(3) = 5; i(E1) = −5e-3; i(R3) = 5e-3; i(V1) = −2.5e-3 |
-| 2 | `t1a_vccs_g_gain` | `V1 1 0 5` `R1 1 0 1k` `G1 2 0 1 0 2m` `R2 2 0 500` | i(G1) = 1e-2; v(2) = −5; i(R2) = −1e-2; i(V1) = −5e-3 |
-| 3 | `t1a_cccs_f_gain` | `V1 1 0 5` `R1 1 0 1k` `F1 2 0 V1 2` `R2 2 0 1k` | i(V1) = −5e-3; i(F1) = −1e-2; v(2) = 10; i(R2) = 1e-2 |
-| 4 | `t1a_ccvs_h_gain` | `V1 1 0 5` `R1 1 0 1k` `H1 2 0 V1 2` `R2 2 0 1k` | i(V1) = −5e-3; v(2) = −0.01; i(R2) = −1e-5; i(H1) = +1e-5 (v(2) = gain·i(V1)) |
-| 5 | `t1a_forward_ref` | `H1 2 0 V1 2` `V1 1 0 5` `R1 1 0 1k` `R2 2 0 1k` (the controlling branch source is declared **after** the dependent source) | i(V1) = −5e-3; v(2) = −0.01; i(H1) = +1e-5; i(R2) = −1e-5 |
-| 6 | `t1a_ccvs_controls_ccvs` | `V1 1 0 5` `R1 1 0 1k` `H1 2 0 V1 2` `R2 2 0 1k` `H2 3 0 H1 3` `R3 3 0 1k` | i(V1) = −5e-3; v(2) = −0.01; i(H1) = +1e-5; v(3) = 3e-5; i(H2) = −3e-8; i(R3) = 3e-8 |
-| 7 | `t1a_ctrl_by_inductor_error` | `V1 1 0 5` `L1 2 3 1` `R1 2 0 1k` `R2 3 0 1k` `F1 4 0 L1 1` `R3 4 0 1k` | error (line 5): `'F1': unknown controlling source 'L1'` |
-| 8 | `t1a_ctrl_unknown_error` | `V1 1 0 5` `R1 1 0 1k` `H1 2 0 XX 2` | error (line 3): `'H1': unknown controlling source 'XX'` |
-| 9 | `t1a_shorted_ccvs_error` | `V1 1 0 5` `R1 1 0 1k` `H1 2 2 V1 2` | error (line 3): `instance 'H1' is a shorted CCVS` |
-| 10 | `t1a_shorted_vcvs_error` | `V1 1 0 5` `R1 1 0 1k` `E1 2 2 1 0 2` | error (line 3): `instance 'E1' is a shorted VCVS` |
-| 11 | `t1a_missing_gain_error` | `V1 1 0 5` `R1 1 0 1k` `H1 2 0 V1` | error (line 3): `'H1': missing gain` |
-| 12 | `t1a_ctrl_extra_param_error` | `V1 1 0 5` `R1 1 0 1k` `H1 2 0 V1 2 m=1` | error (line 3): `'H1': unknown parameter 'm=1'` |
-| 13 | `t1a_param_subst_values` | `.param Rv=1k` `.param Vv=5` `V1 1 0 Vv` `R1 1 0 Rv` | v(1) = 5; i(R1) = 5e-3 |
-| 14 | `t1a_param_subst_gain` | `.param g=2` `V1 1 0 5` `R1 1 2 1k` `R2 2 0 1k` `E1 3 0 2 0 g` `R3 3 0 1k` | v(3) = 5; i(E1) = −5e-3 |
-| 15 | `t1a_param_redef_last_wins` | `.param Rv=1k` `.param Rv=2k` `V1 1 0 4` `R1 1 0 Rv` | i(R1) = 2e-3 |
-| 16 | `t1a_param_undefined_error` | `V1 1 0 5` `R1 1 0 Rv` | error (line 2): `invalid value 'Rv'` |
-| 17 | `t1a_param_multi_pair_semicolon` | `.param Ra=1k ; Rb=2k` `V1 1 0 3` `R1 1 0 Ra` `R2 1 0 Rb` | i(R1) = 3e-3; i(R2) = 1.5e-3 |
-| 18 | `t1a_param_malformed_line_error` | `.param Rv` | error (line 1): `invalid .param line: '.param Rv'` |
-| 19 | `t1a_param_bad_name_error` | `.param 1Rv=1k` | error (line 1): `invalid parameter name '1Rv'` |
-| 20 | `t1a_param_in_model` | `.param Is=1e-14` `V1 1 0 5` `R1 1 2 1k` `D1 2 0 DM` `.model DM d is=Is` | v(2) ≈ 0.6928 ± 0.005; i(D1) ≈ 4.307e-3 ± 5e-5 (identical to `diode_clamp`) |
-| 21 | `t1a_param_in_options` | `.param pt=1e-13` `.options pivtol=pt` `V1 1 0 5` `R1 1 0 1k` | solves; v(1) = 5 (the substituted `pivtol` is active) |
-| 22 | `t1a_param_in_instance` | `.param A=10` `V1 1 0 5` `R1 1 2 1k` `D1 2 0 DM area=A` `.model DM d is=1e-14 n=1` | v(2) ≈ 0.6337 ± 0.005 (area 10 ⇒ is·10, −vt·ln 10 ≈ −0.0595); i(D1) ≈ 4.366e-3 ± 5e-5 |
-| 23 | `t1a_nlin_path_vcvs` | `V1 1 0 5` `R1 1 2 1k` `D1 2 0 DM` `E1 3 0 2 0 2` `R3 3 0 1k` `.model DM d is=1e-14 n=1` | v(2) ≈ 0.6928 ± 0.005; v(3) ≈ 1.3856 ± 0.01; i(E1) ≈ −1.3856e-3 ± 5e-5; i(D1) ≈ 4.307e-3 ± 5e-5 (nonlinear path: the E branch row rides on the base matrix) |
-| 24 | `t1a_nlin_path_ccvs` | `V1 1 0 5` `R1 1 2 1k` `D1 2 0 DM` `H1 3 0 V1 2` `R3 3 0 1k` `.model DM d is=1e-14 n=1` | v(2) ≈ 0.6928 ± 0.005; i(V1) ≈ −4.307e-3 ± 5e-5; v(3) ≈ −8.614e-3 ± 1e-4; i(H1) ≈ +8.614e-6 ± 1e-7 |
-| 25 | `t1a_v_line_stays_independent` | `V1 1 0 V2 5` | error (line 1): `invalid source value: 'V2 5' (expected '<v>', 'DC <v> [AC <v>]', or '<v> AC <v>')` (the C `V`-ccvs form is rejected; CCVS is `H`-only) |
+| 1 | `vcvs_e_gain` | `V1 1 0 5` `R1 1 2 1k` `R2 2 0 1k` `E1 3 0 2 0 2` `R3 3 0 1k` | v(2) = 2.5; v(3) = 5; i(E1) = −5e-3; i(R3) = 5e-3; i(V1) = −2.5e-3 |
+| 2 | `vccs_g_gain` | `V1 1 0 5` `R1 1 0 1k` `G1 2 0 1 0 2m` `R2 2 0 500` | i(G1) = 1e-2; v(2) = −5; i(R2) = −1e-2; i(V1) = −5e-3 |
+| 3 | `cccs_f_gain` | `V1 1 0 5` `R1 1 0 1k` `F1 2 0 V1 2` `R2 2 0 1k` | i(V1) = −5e-3; i(F1) = −1e-2; v(2) = 10; i(R2) = 1e-2 |
+| 4 | `ccvs_h_gain` | `V1 1 0 5` `R1 1 0 1k` `H1 2 0 V1 2` `R2 2 0 1k` | i(V1) = −5e-3; v(2) = −0.01; i(R2) = −1e-5; i(H1) = +1e-5 (v(2) = gain·i(V1)) |
+| 5 | `forward_ref` | `H1 2 0 V1 2` `V1 1 0 5` `R1 1 0 1k` `R2 2 0 1k` (the controlling branch source is declared **after** the dependent source) | i(V1) = −5e-3; v(2) = −0.01; i(H1) = +1e-5; i(R2) = −1e-5 |
+| 6 | `ccvs_controls_ccvs` | `V1 1 0 5` `R1 1 0 1k` `H1 2 0 V1 2` `R2 2 0 1k` `H2 3 0 H1 3` `R3 3 0 1k` | i(V1) = −5e-3; v(2) = −0.01; i(H1) = +1e-5; v(3) = 3e-5; i(H2) = −3e-8; i(R3) = 3e-8 |
+| 7 | `ctrl_by_inductor_error` | `V1 1 0 5` `L1 2 3 1` `R1 2 0 1k` `R2 3 0 1k` `F1 4 0 L1 1` `R3 4 0 1k` | error (line 5): `'F1': unknown controlling source 'L1'` |
+| 8 | `ctrl_unknown_error` | `V1 1 0 5` `R1 1 0 1k` `H1 2 0 XX 2` | error (line 3): `'H1': unknown controlling source 'XX'` |
+| 9 | `shorted_ccvs_error` | `V1 1 0 5` `R1 1 0 1k` `H1 2 2 V1 2` | error (line 3): `instance 'H1' is a shorted CCVS` |
+| 10 | `shorted_vcvs_error` | `V1 1 0 5` `R1 1 0 1k` `E1 2 2 1 0 2` | error (line 3): `instance 'E1' is a shorted VCVS` |
+| 11 | `missing_gain_error` | `V1 1 0 5` `R1 1 0 1k` `H1 2 0 V1` | error (line 3): `'H1': missing gain` |
+| 12 | `ctrl_extra_param_error` | `V1 1 0 5` `R1 1 0 1k` `H1 2 0 V1 2 m=1` | error (line 3): `'H1': unknown parameter 'm=1'` |
+| 13 | `param_subst_values` | `.param Rv=1k` `.param Vv=5` `V1 1 0 Vv` `R1 1 0 Rv` | v(1) = 5; i(R1) = 5e-3 |
+| 14 | `param_subst_gain` | `.param g=2` `V1 1 0 5` `R1 1 2 1k` `R2 2 0 1k` `E1 3 0 2 0 g` `R3 3 0 1k` | v(3) = 5; i(E1) = −5e-3 |
+| 15 | `param_redef_last_wins` | `.param Rv=1k` `.param Rv=2k` `V1 1 0 4` `R1 1 0 Rv` | i(R1) = 2e-3 |
+| 16 | `param_undefined_error` | `V1 1 0 5` `R1 1 0 Rv` | error (line 2): `invalid value 'Rv'` |
+| 17 | `param_multi_pair_semicolon` | `.param Ra=1k ; Rb=2k` `V1 1 0 3` `R1 1 0 Ra` `R2 1 0 Rb` | i(R1) = 3e-3; i(R2) = 1.5e-3 |
+| 18 | `param_malformed_line_error` | `.param Rv` | error (line 1): `invalid .param line: '.param Rv'` |
+| 19 | `param_bad_name_error` | `.param 1Rv=1k` | error (line 1): `invalid parameter name '1Rv'` |
+| 20 | `param_in_model` | `.param Is=1e-14` `V1 1 0 5` `R1 1 2 1k` `D1 2 0 DM` `.model DM d is=Is` | v(2) ≈ 0.6928 ± 0.005; i(D1) ≈ 4.307e-3 ± 5e-5 (identical to `diode_clamp`) |
+| 21 | `param_in_options` | `.param pt=1e-13` `.options pivtol=pt` `V1 1 0 5` `R1 1 0 1k` | solves; v(1) = 5 (the substituted `pivtol` is active) |
+| 22 | `param_in_instance` | `.param A=10` `V1 1 0 5` `R1 1 2 1k` `D1 2 0 DM area=A` `.model DM d is=1e-14 n=1` | v(2) ≈ 0.6337 ± 0.005 (area 10 ⇒ is·10, −vt·ln 10 ≈ −0.0595); i(D1) ≈ 4.366e-3 ± 5e-5 |
+| 23 | `nonlinear_path_vcvs` | `V1 1 0 5` `R1 1 2 1k` `D1 2 0 DM` `E1 3 0 2 0 2` `R3 3 0 1k` `.model DM d is=1e-14 n=1` | v(2) ≈ 0.6928 ± 0.005; v(3) ≈ 1.3856 ± 0.01; i(E1) ≈ −1.3856e-3 ± 5e-5; i(D1) ≈ 4.307e-3 ± 5e-5 (nonlinear path: the E branch row rides on the base matrix) |
+| 24 | `nonlinear_path_ccvs` | `V1 1 0 5` `R1 1 2 1k` `D1 2 0 DM` `H1 3 0 V1 2` `R3 3 0 1k` `.model DM d is=1e-14 n=1` | v(2) ≈ 0.6928 ± 0.005; i(V1) ≈ −4.307e-3 ± 5e-5; v(3) ≈ −8.614e-3 ± 1e-4; i(H1) ≈ +8.614e-6 ± 1e-7 |
+| 25 | `v_line_stays_independent` | `V1 1 0 V2 5` | error (line 1): `invalid source value: 'V2 5' (expected '<v>', 'DC <v> [AC <v>]', or '<v> AC <v>')` (the C `V`-ccvs form is rejected; CCVS is `H`-only) |
 
 ### T1a — divergences from C
 
@@ -1630,36 +1630,36 @@ cross-checks against the C reference are a follow-up — see
 
 | # | test | netlist (abridged) | expected |
 | --- | --- | --- | --- |
-| 1 | `t1b_basic_subckt` | `.subckt r a b` `R1 a b 1k` `.ends` `V1 1 0 5` `x1 1 0 r` | v(1)=5; i(R.x1.R1)=5e-3; device name is `R.x1.R1` (flattened); no node `x1.…` (both ports map to 1/0) |
-| 2 | `t1b_subckt_internal_node` | `.subckt d a b` `R1 a m 1k` `R2 m b 1k` `.ends` `V1 1 0 5` `x1 1 0 d` | v(x1.m)=2.5; i(R.x1.R1)=i(R.x1.R2)=2.5e-3 (internal node renamed `x1.m`) |
-| 3 | `t1b_two_instances` | same `.subckt d a b` as #2 | `x1 1 0 d` `x2 2 0 d` with `V1 1 0 5` `V2 2 0 10` | v(x1.m)=2.5, v(x2.m)=5; instances are independent (distinct renamed devices/nodes) |
-| 4 | `t1b_nested_subckt` | `.subckt in a b` `R1 a b 1k` `.ends` `.subckt out a b` `x1 a m in` `R2 m b 1k` `.ends` `V1 1 0 5` `x9 1 0 out` | v(x9.m)=2.5 (the internal node `m` lives in the `out` body, so it gets the chain `x9`); i(R.x9.x1.R1)=i(R.x9.R2)=2.5e-3 (chain `x9.x1`) |
-| 5 | `t1b_ground_not_renamed` | `.subckt r a` `R1 a 0 1k` `.ends` `V1 1 0 5` `x1 1 r` | v(1)=5; i(R.x1.R1)=5e-3; node `0` stays `0` (no `x1.0`) |
-| 6 | `t1b_model_rename` | `.subckt s a b` `.model md d is=1e-14 n=1` `D1 a m md` `R1 m b 1k` `.ends` `V1 1 0 5` `x1 1 0 s` | solves; model renamed `x1:md`; series clamp (diode anode at 1): drop v(1)−v(x1.m)≈0.6928 (same S2 clamp band), v(x1.m)≈4.3072, i(D.x1.D1)=i(R.x1.R1)≈4.307e-3; waveform order `v(1)`, `v(0)`, `v(x1.m)`, `i(V1)`, `i(D.x1.D1)`, `i(R.x1.R1)` (the body splices in at the `X` line, after `V1`) proves the model/device rename |
-| 7 | `t1b_model_rename_distinct` | same `.subckt s a b` as #6 with **two** instances | `x1 1 0 s` `x2 2 0 s` (`V1 1 0 5`, `V2 2 0 10`) | two distinct models `x1:md`, `x2:md`; both diodes conduct independently: drops ≈0.6928 / ≈0.7127 (Δ≈20 mV from the current ratio), v(x1.m)≈4.3072, v(x2.m)≈9.2873, i(D.x1.D1)≈4.307e-3, i(D.x2.D1)≈9.287e-3 (the body device keeps its token `D1`; the chain distinguishes the instances) |
-| 8 | `t1b_param_override` | `.subckt r a b params: R=1k` `R1 a b R` `.ends` `V1 1 0 5` `x1 1 0 r` `x2 1 0 r R=2k` | i(R.x1.R1)=5e-3 (default 1k); i(R.x2.R1)=2.5e-3 (override 2k) |
-| 9 | `t1b_param_default_beats_global` | `.param R=100` `.subckt r a b params: R=1k` `R1 a b R` `.ends` `V1 1 0 5` `x1 1 0 r` | i(R.x1.R1)=5e-3 (subckt default 1k beats global R=100) |
-| 10 | `t1b_param_instance_beats_global` | `.param R=100` `.subckt r a b params: R` `R1 a b R` `.ends` `V1 1 0 5` `x1 1 0 r R=1k` | i(R.x1.R1)=5e-3 (instance value beats global R=100) |
-| 11 | `t1b_param_global_fallback` | `.param R=100` `.subckt r a b params: R` `R1 a b R` `.ends` `V1 1 0 10` `x1 1 0 r` | i(R.x1.R1)=1e-1 (no instance/default → global R=100) |
-| 12 | `t1b_body_param_local` | `.subckt r a b` `.param K=2k` `R1 a b K` `.ends` `V1 1 0 5` `x1 1 0 r` | i(R.x1.R1)=2.5e-3 (body `.param` is local, K=2k) |
-| 13 | `t1b_body_param_no_leak` | `.subckt r a b` `.param K=2k` `R1 a b K` `.ends` `V1 1 0 5` `x1 1 0 r` `R9 1 0 K` | error: `invalid value 'K'` (body `K` is subcircuit-local, not global — divergence from C hoisting) |
-| 14 | `t1b_inline_pair_form` | `.subckt r a b R=1k` `R1 a b R` `.ends` `V1 1 0 5` `x1 1 0 r R=2k` | i(R.x1.R1)=2.5e-3 (inline `pname=value` formal + instance override) |
-| 15 | `t1b_no_value_error` | `.subckt r a b params: R` `R1 a b R` `.ends` `V1 1 0 5` `x1 1 0 r` | error (line of `x1`): `subcircuit 'r' parameter 'R' has no value (instance 'x1')` |
-| 16 | `t1b_unmatched_param_inert` | `.subckt r a b params: R=1k` `R1 a b R` `.ends` `V1 1 0 5` `x1 1 0 r Q=2k` | solves; i(R.x1.R1)=5e-3 — `Q` is not a formal, so it is injected into the instance scope (R5); the body never references it, nothing changes |
-| 17 | `t1b_misplaced_ends` | `V1 1 0 5` `R1 1 0 1k` `.ends` | error (line of `.ends`): `misplaced .ends line` |
-| 18 | `t1b_missing_ends` | `.subckt r a b` `R1 a b 1k` `V1 1 0 5` | error (line of `.subckt`): `no .ends line for subcircuit 'r'` |
-| 19 | `t1b_duplicate_name` | `.subckt r a b` `R1 a b 1k` `.ends` `.subckt r a b` `R1 a b 2k` `.ends` | error (line of 2nd `.subckt`): `duplicate subcircuit name 'r'` |
-| 20 | `t1b_unknown_subckt` | `V1 1 0 5` `x1 1 0 nosuch` | error (line of `x1`): `unknown subcircuit 'nosuch'` |
-| 21 | `t1b_too_few_ports` | `.subckt r a b` `R1 a b 1k` `.ends` `V1 1 0 5` `x1 1 r` | error (line of `x1`): `too few actual ports for subcircuit 'r' (instance 'x1')` |
-| 22 | `t1b_too_many_ports` | `.subckt r a b` `R1 a b 1k` `.ends` `V1 1 0 5` `x1 1 0 2 r` | error (line of `x1`): `too many actual ports for subcircuit 'r' (instance 'x1')` |
-| 23 | `t1b_infinite_recursion` | `.subckt r a b` `R1 a b 1k` `x1 a b r` `.ends` `V1 1 0 5` `x9 1 0 r` | error (line of inner `x1`): `infinite subcircuit recursion: 'r' (instance 'x1')` |
-| 24 | `t1b_digit_start_param_name` | `.subckt r a b 1R=1k` `R1 a b 1k` `.ends` `V1 1 0 5` `x1 1 0 r 1R=2k` | solves; i(R.x1.R1)=5e-3 — a digit-start formal is accepted and the override `1R=2k` binds by name (the body uses the literal `1k`; a bare `1R` there would parse as a number, see the grammar note) |
-| 25 | `t1b_x_prefix_rejected_elsewhere` | `V1 1 0 5` `x 1 0 r` (refdes is a bare `x`, no name) | error (line of `x`): `unrecognized device 'x'` (a bare `x` is not an instance token — the device-name rule requires a name after the prefix) |
-| 26 | `t1b_unknown_subckt_before_param_error` | `V1 1 0 5` `x1 1 0 nosuch params: R=250k` (and the bare-pair variant `XOVERDRIVE 7 11 11 nosub MU=100`) | error (line of the `X`): `unknown subcircuit 'nosuch'` — the subcircuit check precedes the pair validation |
-| 27 | `t1b_maxtubes_style_names` | `.subckt 6N2P-EV a b` `R1 a b 1k` `.ends` `.subckt 12L8GT_180V a b` `R2 a b 2k` `.ends` `V1 1 0 5` `x1 1 0 6N2P-EV` `x2 1 0 12L8GT_180V` | solves; i(R.x1.R1)=5e-3, i(R.x2.R2)=2.5e-3 — digit-start/hyphen/underscore subcircuit names (MaxTubes library style) are accepted |
-| 28 | `t1b_injected_param_in_body` | `.subckt tri a b` `R1 a b MU` `.ends` `V1 1 0 5` `x1 1 0 tri MU=2k` | solves; i(R.x1.R1)=2.5e-3 — the unmatched `MU=2k` is injected into the body scope of a subcircuit with no declared formals (MaxTubes pattern) and is referenced by bare name |
-| 29 | `t1b_injected_param_beats_global` | `.param MU=100` `.subckt tri a b` `R1 a b MU` `.ends` `V1 1 0 5` `V2 2 0 10` `x1 1 0 tri MU=2k` `x2 2 0 tri` | solves; i(R.x1.R1)=2.5e-3 (injected 2k beats the global `MU=100`), i(R.x2.R1)=1e-1 (x2 has no injection → global `MU=100`) — injection is instance-local |
-| 30 | `t1b_injected_valueless_no_value` | `.subckt tri a b` `R1 a b MU` `.ends` `V1 1 0 5` `x1 1 0 tri params: MU` | error (line of `x1`): `subcircuit 'tri' parameter 'MU' has no value (instance 'x1')` — a valueless unmatched token is injected as a valueless scope parameter; a body reference without a global value errors like a valueless formal |
+| 1 | `subckt_basic` | `.subckt r a b` `R1 a b 1k` `.ends` `V1 1 0 5` `x1 1 0 r` | v(1)=5; i(R.x1.R1)=5e-3; device name is `R.x1.R1` (flattened); no node `x1.…` (both ports map to 1/0) |
+| 2 | `subckt_internal_node` | `.subckt d a b` `R1 a m 1k` `R2 m b 1k` `.ends` `V1 1 0 5` `x1 1 0 d` | v(x1.m)=2.5; i(R.x1.R1)=i(R.x1.R2)=2.5e-3 (internal node renamed `x1.m`) |
+| 3 | `subckt_two_instances` | same `.subckt d a b` as #2 | `x1 1 0 d` `x2 2 0 d` with `V1 1 0 5` `V2 2 0 10` | v(x1.m)=2.5, v(x2.m)=5; instances are independent (distinct renamed devices/nodes) |
+| 4 | `subckt_nested` | `.subckt in a b` `R1 a b 1k` `.ends` `.subckt out a b` `x1 a m in` `R2 m b 1k` `.ends` `V1 1 0 5` `x9 1 0 out` | v(x9.m)=2.5 (the internal node `m` lives in the `out` body, so it gets the chain `x9`); i(R.x9.x1.R1)=i(R.x9.R2)=2.5e-3 (chain `x9.x1`) |
+| 5 | `subckt_ground_not_renamed` | `.subckt r a` `R1 a 0 1k` `.ends` `V1 1 0 5` `x1 1 r` | v(1)=5; i(R.x1.R1)=5e-3; node `0` stays `0` (no `x1.0`) |
+| 6 | `subckt_model_rename` | `.subckt s a b` `.model md d is=1e-14 n=1` `D1 a m md` `R1 m b 1k` `.ends` `V1 1 0 5` `x1 1 0 s` | solves; model renamed `x1:md`; series clamp (diode anode at 1): drop v(1)−v(x1.m)≈0.6928 (same S2 clamp band), v(x1.m)≈4.3072, i(D.x1.D1)=i(R.x1.R1)≈4.307e-3; waveform order `v(1)`, `v(0)`, `v(x1.m)`, `i(V1)`, `i(D.x1.D1)`, `i(R.x1.R1)` (the body splices in at the `X` line, after `V1`) proves the model/device rename |
+| 7 | `subckt_model_rename_distinct` | same `.subckt s a b` as #6 with **two** instances | `x1 1 0 s` `x2 2 0 s` (`V1 1 0 5`, `V2 2 0 10`) | two distinct models `x1:md`, `x2:md`; both diodes conduct independently: drops ≈0.6928 / ≈0.7127 (Δ≈20 mV from the current ratio), v(x1.m)≈4.3072, v(x2.m)≈9.2873, i(D.x1.D1)≈4.307e-3, i(D.x2.D1)≈9.287e-3 (the body device keeps its token `D1`; the chain distinguishes the instances) |
+| 8 | `subckt_param_override` | `.subckt r a b params: R=1k` `R1 a b R` `.ends` `V1 1 0 5` `x1 1 0 r` `x2 1 0 r R=2k` | i(R.x1.R1)=5e-3 (default 1k); i(R.x2.R1)=2.5e-3 (override 2k) |
+| 9 | `subckt_param_default_beats_global` | `.param R=100` `.subckt r a b params: R=1k` `R1 a b R` `.ends` `V1 1 0 5` `x1 1 0 r` | i(R.x1.R1)=5e-3 (subckt default 1k beats global R=100) |
+| 10 | `subckt_param_instance_beats_global` | `.param R=100` `.subckt r a b params: R` `R1 a b R` `.ends` `V1 1 0 5` `x1 1 0 r R=1k` | i(R.x1.R1)=5e-3 (instance value beats global R=100) |
+| 11 | `subckt_param_global_fallback` | `.param R=100` `.subckt r a b params: R` `R1 a b R` `.ends` `V1 1 0 10` `x1 1 0 r` | i(R.x1.R1)=1e-1 (no instance/default → global R=100) |
+| 12 | `subckt_body_param_local` | `.subckt r a b` `.param K=2k` `R1 a b K` `.ends` `V1 1 0 5` `x1 1 0 r` | i(R.x1.R1)=2.5e-3 (body `.param` is local, K=2k) |
+| 13 | `subckt_body_param_no_leak` | `.subckt r a b` `.param K=2k` `R1 a b K` `.ends` `V1 1 0 5` `x1 1 0 r` `R9 1 0 K` | error: `invalid value 'K'` (body `K` is subcircuit-local, not global — divergence from C hoisting) |
+| 14 | `subckt_inline_pair_form` | `.subckt r a b R=1k` `R1 a b R` `.ends` `V1 1 0 5` `x1 1 0 r R=2k` | i(R.x1.R1)=2.5e-3 (inline `pname=value` formal + instance override) |
+| 15 | `subckt_no_value_error` | `.subckt r a b params: R` `R1 a b R` `.ends` `V1 1 0 5` `x1 1 0 r` | error (line of `x1`): `subcircuit 'r' parameter 'R' has no value (instance 'x1')` |
+| 16 | `subckt_unmatched_param_inert` | `.subckt r a b params: R=1k` `R1 a b R` `.ends` `V1 1 0 5` `x1 1 0 r Q=2k` | solves; i(R.x1.R1)=5e-3 — `Q` is not a formal, so it is injected into the instance scope (R5); the body never references it, nothing changes |
+| 17 | `subckt_misplaced_ends` | `V1 1 0 5` `R1 1 0 1k` `.ends` | error (line of `.ends`): `misplaced .ends line` |
+| 18 | `subckt_missing_ends` | `.subckt r a b` `R1 a b 1k` `V1 1 0 5` | error (line of `.subckt`): `no .ends line for subcircuit 'r'` |
+| 19 | `subckt_duplicate_name` | `.subckt r a b` `R1 a b 1k` `.ends` `.subckt r a b` `R1 a b 2k` `.ends` | error (line of 2nd `.subckt`): `duplicate subcircuit name 'r'` |
+| 20 | `subckt_unknown` | `V1 1 0 5` `x1 1 0 nosuch` | error (line of `x1`): `unknown subcircuit 'nosuch'` |
+| 21 | `subckt_too_few_ports` | `.subckt r a b` `R1 a b 1k` `.ends` `V1 1 0 5` `x1 1 r` | error (line of `x1`): `too few actual ports for subcircuit 'r' (instance 'x1')` |
+| 22 | `subckt_too_many_ports` | `.subckt r a b` `R1 a b 1k` `.ends` `V1 1 0 5` `x1 1 0 2 r` | error (line of `x1`): `too many actual ports for subcircuit 'r' (instance 'x1')` |
+| 23 | `subckt_infinite_recursion` | `.subckt r a b` `R1 a b 1k` `x1 a b r` `.ends` `V1 1 0 5` `x9 1 0 r` | error (line of inner `x1`): `infinite subcircuit recursion: 'r' (instance 'x1')` |
+| 24 | `subckt_digit_start_param_name` | `.subckt r a b 1R=1k` `R1 a b 1k` `.ends` `V1 1 0 5` `x1 1 0 r 1R=2k` | solves; i(R.x1.R1)=5e-3 — a digit-start formal is accepted and the override `1R=2k` binds by name (the body uses the literal `1k`; a bare `1R` there would parse as a number, see the grammar note) |
+| 25 | `subckt_x_prefix_rejected_elsewhere` | `V1 1 0 5` `x 1 0 r` (refdes is a bare `x`, no name) | error (line of `x`): `unrecognized device 'x'` (a bare `x` is not an instance token — the device-name rule requires a name after the prefix) |
+| 26 | `subckt_unknown_before_param_error` | `V1 1 0 5` `x1 1 0 nosuch params: R=250k` (and the bare-pair variant `XOVERDRIVE 7 11 11 nosub MU=100`) | error (line of the `X`): `unknown subcircuit 'nosuch'` — the subcircuit check precedes the pair validation |
+| 27 | `subckt_maxtubes_style_names` | `.subckt 6N2P-EV a b` `R1 a b 1k` `.ends` `.subckt 12L8GT_180V a b` `R2 a b 2k` `.ends` `V1 1 0 5` `x1 1 0 6N2P-EV` `x2 1 0 12L8GT_180V` | solves; i(R.x1.R1)=5e-3, i(R.x2.R2)=2.5e-3 — digit-start/hyphen/underscore subcircuit names (MaxTubes library style) are accepted |
+| 28 | `subckt_injected_param_in_body` | `.subckt tri a b` `R1 a b MU` `.ends` `V1 1 0 5` `x1 1 0 tri MU=2k` | solves; i(R.x1.R1)=2.5e-3 — the unmatched `MU=2k` is injected into the body scope of a subcircuit with no declared formals (MaxTubes pattern) and is referenced by bare name |
+| 29 | `subckt_injected_param_beats_global` | `.param MU=100` `.subckt tri a b` `R1 a b MU` `.ends` `V1 1 0 5` `V2 2 0 10` `x1 1 0 tri MU=2k` `x2 2 0 tri` | solves; i(R.x1.R1)=2.5e-3 (injected 2k beats the global `MU=100`), i(R.x2.R1)=1e-1 (x2 has no injection → global `MU=100`) — injection is instance-local |
+| 30 | `subckt_injected_valueless_no_value` | `.subckt tri a b` `R1 a b MU` `.ends` `V1 1 0 5` `x1 1 0 tri params: MU` | error (line of `x1`): `subcircuit 'tri' parameter 'MU' has no value (instance 'x1')` — a valueless unmatched token is injected as a valueless scope parameter; a body reference without a global value errors like a valueless formal |
 
 ### T1b — divergences from C
 
@@ -2188,11 +2188,11 @@ system temp dir by the test. All netlists include `.op`.
 
 | # | test | netlist (abridged) | expected |
 | --- | --- | --- | --- |
-| 1 | `t1b_include_splices_netlist` | temp `inc.inc`: `R1 in 0 1k` `V1 in 0 1`; main: `.op` `.include <inc.inc>` | solves like the inline deck (1 V over 1 kΩ): `v(in)` = 1, `i(R1)` = 1 mA |
-| 2 | `t1b_include_nested_relative_to_including_file` | `sub/inner.inc`: `R1 in 0 1k`; `sub/outer.inc`: `.include inner.inc` `V1 in 0 1`; main: `.include <sub/outer.inc>` | the nested relative include resolves against `sub/` (the including file's dir), not the cwd; solves |
-| 3 | `t1b_include_missing_file_errors` | `.include does_not_exist_at_all_xyz.inc` | error (line 1): `include file not found 'does_not_exist_at_all_xyz.inc'` |
-| 4 | `t1b_include_quoted_path_and_lib_alias` | `.lib "<temp file>"` (quoted, forward-slash path) with `R1 in 0 1k` `V1 in 0 1` inside | quoted token and the `.lib` alias behave like `.include`; solves |
-| 5 | `t1b_include_cycle_errors` | `inc.inc` contains `.include inc.inc`; main: `.include <inc.inc>` | error (line 2 of the combined deck): `circular include: '<resolved path>'` |
+| 1 | `include_splices_netlist` | temp `inc.inc`: `R1 in 0 1k` `V1 in 0 1`; main: `.op` `.include <inc.inc>` | solves like the inline deck (1 V over 1 kΩ): `v(in)` = 1, `i(R1)` = 1 mA |
+| 2 | `include_nested_relative_to_including_file` | `sub/inner.inc`: `R1 in 0 1k`; `sub/outer.inc`: `.include inner.inc` `V1 in 0 1`; main: `.include <sub/outer.inc>` | the nested relative include resolves against `sub/` (the including file's dir), not the cwd; solves |
+| 3 | `include_missing_file_errors` | `.include does_not_exist_at_all_xyz.inc` | error (line 1): `include file not found 'does_not_exist_at_all_xyz.inc'` |
+| 4 | `include_quoted_path_and_lib_alias` | `.lib "<temp file>"` (quoted, forward-slash path) with `R1 in 0 1k` `V1 in 0 1` inside | quoted token and the `.lib` alias behave like `.include`; solves |
+| 5 | `include_cycle_errors` | `inc.inc` contains `.include inc.inc`; main: `.include <inc.inc>` | error (line 2 of the combined deck): `circular include: '<resolved path>'` |
 
 ### Includes — divergences from C
 
@@ -2439,28 +2439,28 @@ All in `rgspice-core` unit tests; synthetic netlists with `.op`.
 
 | # | test | netlist (abridged) | expected |
 | --- | --- | --- | --- |
-| 1 | `t8_jfet_njf_saturation` | NJF, `vgs` below threshold, `vds` in saturation | `i(J1)` matches the hand-computed Sydney saturation form to 1e-9 relative |
-| 2 | `t8_jfet_njf_linear` | NJF, small `vds` | matches the hand-computed linear form |
-| 3 | `t8_jfet_njf_inverse` | NJF, `vds < 0` | matches the hand-computed inverse form |
-| 4 | `t8_jfet_cutoff` | NJF, `vgs < vto` | `i(J1) = 0` |
-| 5 | `t8_jfet_pjf_polarity` | PJF model, negative `vgs` | current with the inverse sign, matches hand computation |
-| 6 | `t8_jfet_gate_diode_reverse` | strongly reverse-biased gate | solves; internal stamping consistent (node voltages per the resistor divider) |
-| 7 | `t8_jfet_rd_rs_prime_nodes` | `rd`/`rs` ≠ 0 | prime nodes exist; `i(J1)` matches hand computation with series R |
-| 8 | `t8_jfet_no_prime_nodes_when_rd_rs_zero` | `rd`/`rs` = 0 | no prime nodes in the matrix |
-| 9 | `t8_jfet_m_scaling` | `m=3` | `i(J1)` scales by 3 |
-| 10 | `t8_jfet_leading_value_area` | `J1 2 1 0 MODJ 2` (leading value after the model token) | area semantics as for `D` |
-| 11 | `t8_jfet_off` | `off=1` | `i(J1) = 0` |
-| 12 | `t8_jfet_temperature` | `tcv`/`bex`/`betatce`/`xti` set, instance `temp=` | `i(J1)` matches hand computation at the instance temperature |
-| 13 | `t8_jfet_instance_temp_dtemp_resolution` | `temp=` and `dtemp=` combos | resolution order per the semantics above |
-| 14 | `t8_jfet_model_rule3_defaults` | model line `area`/`off`/`temp` defaults + instance override | override works |
-| 15 | `t8_jfet_model_m_level_discarded` | `m=`/`level=` on the model line | accepted, no error |
-| 16 | `t8_jfet_short_line_error` | `J1 1 0 MOD` | `not a valid device line` |
-| 17 | `t8_jfet_unknown_model_errors` | missing / undeclared / BJT model | `unknown model '<tok>'` |
-| 18 | `t8_jfet_level2_error` | `.model X NJF LEVEL=2` | `jfet model level 2 not supported` |
-| 19 | `t8_jfet_unknown_param_error` | unknown param on `J` line and on model line | rule-4 errors |
-| 20 | `t8_jfet_m_nonpositive_warning` | `m=0` | warning + uses 1 |
-| 21 | `t8_jfet_fc_too_large_warning` | `fc=0.99` | clamp warning at solve time |
-| 22 | `t8_jfet_golden_fixture` | `ngspice-ngspice/tests/jfet/jfet_vds-vgs.cir` (`.op` only) | `v(1) = −2`, `v(2) = 25`, `i(J1) ≈ 9.68268e-4`, `i(VD) ≈ −9.68268e-4`, `i(VG) ≈ 2.88e-11` |
+| 1 | `jfet_njf_saturation` | NJF, `vgs` below threshold, `vds` in saturation | `i(J1)` matches the hand-computed Sydney saturation form to 1e-9 relative |
+| 2 | `jfet_njf_linear` | NJF, small `vds` | matches the hand-computed linear form |
+| 3 | `jfet_njf_inverse` | NJF, `vds < 0` | matches the hand-computed inverse form |
+| 4 | `jfet_cutoff` | NJF, `vgs < vto` | `i(J1) = 0` |
+| 5 | `jfet_pjf_polarity` | PJF model, negative `vgs` | current with the inverse sign, matches hand computation |
+| 6 | `jfet_gate_diode_reverse` | strongly reverse-biased gate | solves; internal stamping consistent (node voltages per the resistor divider) |
+| 7 | `jfet_rd_rs_prime_nodes` | `rd`/`rs` ≠ 0 | prime nodes exist; `i(J1)` matches hand computation with series R |
+| 8 | `jfet_no_prime_nodes_when_rd_rs_zero` | `rd`/`rs` = 0 | no prime nodes in the matrix |
+| 9 | `jfet_m_scaling` | `m=3` | `i(J1)` scales by 3 |
+| 10 | `jfet_leading_value_area` | `J1 2 1 0 MODJ 2` (leading value after the model token) | area semantics as for `D` |
+| 11 | `jfet_off` | `off=1` | `i(J1) = 0` |
+| 12 | `jfet_temperature` | `tcv`/`bex`/`betatce`/`xti` set, instance `temp=` | `i(J1)` matches hand computation at the instance temperature |
+| 13 | `jfet_instance_temp_dtemp_resolution` | `temp=` and `dtemp=` combos | resolution order per the semantics above |
+| 14 | `jfet_model_rule3_defaults` | model line `area`/`off`/`temp` defaults + instance override | override works |
+| 15 | `jfet_model_m_level_discarded` | `m=`/`level=` on the model line | accepted, no error |
+| 16 | `jfet_short_line_error` | `J1 1 0 MOD` | `not a valid device line` |
+| 17 | `jfet_unknown_model_errors` | missing / undeclared / BJT model | `unknown model '<tok>'` |
+| 18 | `jfet_level2_error` | `.model X NJF LEVEL=2` | `jfet model level 2 not supported` |
+| 19 | `jfet_unknown_param_error` | unknown param on `J` line and on model line | rule-4 errors |
+| 20 | `jfet_m_nonpositive_warning` | `m=0` | warning + uses 1 |
+| 21 | `jfet_fc_too_large_warning` | `fc=0.99` | clamp warning at solve time |
+| 22 | `jfet_golden_fixture` | `ngspice-ngspice/tests/jfet/jfet_vds-vgs.cir` (`.op` only) | `v(1) = −2`, `v(2) = 25`, `i(J1) ≈ 9.68268e-4`, `i(VD) ≈ −9.68268e-4`, `i(VG) ≈ 2.88e-11` |
 
 ### R8 — divergences from C
 
@@ -2570,18 +2570,18 @@ All in `rgspice-core` unit tests; synthetic netlists with `.op`.
 
 ### R10 — required test cases
 
-All in `rgspice-core` unit tests (`t10_*`). All solved netlists include
+All in `rgspice-core` unit tests (`collect_*`). All solved netlists include
 `.op`; error-only netlists may omit it (they never reach the solver).
 
 | # | test | netlist (abridged) | expected |
 | --- | --- | --- | --- |
-| 1 | `t10_multiple_syntax_errors_in_line_order` | `R1 1 0 1k` / `V1 1 0 xyz` / `R2 2 0` / `V2 2 0 5` / `.foo bar` | 3 errors, ascending lines: `invalid value 'xyz'` (2), `not a valid device line: 'R2 2 0'` (3), `unsupported statement '.foo' (not yet implemented)` (5) |
-| 2 | `t10_three_error_classes` | `.param bad=1abc` / `J1 1 2 0 JMOD` / `X1 1 2 SUBX` (+ a valid `V1`/`R1` and `.op`) | 3 errors: `invalid value '1abc'`, `unknown model 'JMOD'`, `unknown subcircuit 'SUBX'` — note: `.param` grammar requires `name=value`, so `.param bad 1abc` would be a structural `invalid .param line` error instead |
-| 3 | `t10_missing_include_collected_line_numbers_deck_based` | `.include no_such.inc` (line 1) / `R1 1 0 bad` (line 2) | 2 errors: `include file not found 'no_such.inc'` (line 1) and `invalid value 'bad'` (line **2** — placeholder keeps numbering deck-based) |
-| 4 | `t10_single_error_identical_to_fail_fast` | `R1 1 0 1k` / `R1 2 0 2k` / `V1 1 0 5` / `.op` | collect mode returns exactly one error with the identical message `duplicate device name 'R1'` and line as fail-fast |
-| 5 | `t10_solver_error_single` | `I1 1 0 1m` / `.op` | `Err` with one element: `singular matrix in .op — …`, `line: None` |
-| 6 | `t10_fail_fast_default_unchanged` | same multi-error deck as row 1 through `simulate` | first error only: `unsupported statement '.foo' (not yet implemented)` (line 5) — pass A (unsupported statements) runs before pass 2b (device values), so the fail-fast error precedes `invalid value 'xyz'` |
-| 7 | `t10_error_cap_50` | 55 malformed `R` lines + `V1 1 0 5` + `.op` | exactly 50 collected errors |
+| 1 | `collect_multiple_syntax_errors_in_line_order` | `R1 1 0 1k` / `V1 1 0 xyz` / `R2 2 0` / `V2 2 0 5` / `.foo bar` | 3 errors, ascending lines: `invalid value 'xyz'` (2), `not a valid device line: 'R2 2 0'` (3), `unsupported statement '.foo' (not yet implemented)` (5) |
+| 2 | `collect_three_error_classes` | `.param bad=1abc` / `J1 1 2 0 JMOD` / `X1 1 2 SUBX` (+ a valid `V1`/`R1` and `.op`) | 3 errors: `invalid value '1abc'`, `unknown model 'JMOD'`, `unknown subcircuit 'SUBX'` — note: `.param` grammar requires `name=value`, so `.param bad 1abc` would be a structural `invalid .param line` error instead |
+| 3 | `collect_missing_include_collected_line_numbers_deck_based` | `.include no_such.inc` (line 1) / `R1 1 0 bad` (line 2) | 2 errors: `include file not found 'no_such.inc'` (line 1) and `invalid value 'bad'` (line **2** — placeholder keeps numbering deck-based) |
+| 4 | `collect_single_error_identical_to_fail_fast` | `R1 1 0 1k` / `R1 2 0 2k` / `V1 1 0 5` / `.op` | collect mode returns exactly one error with the identical message `duplicate device name 'R1'` and line as fail-fast |
+| 5 | `collect_solver_error_single` | `I1 1 0 1m` / `.op` | `Err` with one element: `singular matrix in .op — …`, `line: None` |
+| 6 | `collect_fail_fast_default_unchanged` | same multi-error deck as row 1 through `simulate` | first error only: `unsupported statement '.foo' (not yet implemented)` (line 5) — pass A (unsupported statements) runs before pass 2b (device values), so the fail-fast error precedes `invalid value 'xyz'` |
+| 7 | `collect_error_cap_50` | 55 malformed `R` lines + `V1 1 0 5` + `.op` | exactly 50 collected errors |
 
 ## R11 — `K` mutual inductances
 
@@ -2664,24 +2664,24 @@ flattening, so body-K lines bind to the body's renamed inductors.
 
 ### R11 — required test cases
 
-All in `rgspice-core` unit tests (`t11_*`). The `.op` cases include a
+All in `rgspice-core` unit tests (`mutual_*`). The `.op` cases include a
 hand-computed circuit: `V1 1 0 5` / `R1 1 2 100` / `L1 2 0 1m` /
 `L2 3 0 1m` give `v(1)=5`, `v(2)=v(3)=0`, `i(R1)=i(L1)=+50 mA` (the
 inductors are shorts), `i(L2)=0`.
 
 | # | test | netlist (abridged) | expected |
 | --- | --- | --- | --- |
-| 1 | `t11_op_coupled_inductors_no_effect` | the circuit above + `K1 L1 L2 0.5` + `.op` | `Ok`, identical to the deck without the K line; waveforms contain no `i(K1)` |
-| 2 | `t11_k_boundaries_accepted` | two K pairs with `k = 1` and `k = -1` + `.op` | `Ok` |
-| 3 | `t11_k_out_of_range` | `K1 L1 L2 1.5` + `.op` | `K1: coupling coefficient '1.5' out of range (-1..1)` |
-| 4 | `t11_unknown_inductor_reference` | `K1 L1 LX 0.5` + `.op` | `K1: coupling to non-existent inductor LX` |
-| 5 | `t11_reference_not_an_inductor` | `K1 R1 L2 0.5` (and separately `K1 K2 L2 0.5` with a valid `K2` defined after it) | `K1: coupling to non-existent inductor R1` / `... inductor K2` |
-| 6 | `t11_wrong_token_count` | `K1 L1 0.99` (fewer than two ind names) | `not a valid device line: 'K1 L1 0.99'` (R16 note: the last token is always `k`, so `K1 L1 L2` and `K1 L1 L2 0.5 extra` now fail as `invalid value '<last-token>'` instead) |
-| 7 | `t11_forward_reference` | the `K` line **before** the `L` lines + `.op` | `Ok` |
-| 8 | `t11_duplicate_k_name` | two `K1` lines | `duplicate device name 'K1'` |
-| 9 | `t11_k_param_substitution` | `.param kc=0.75` + `K1 L1 L2 kc` and `K2 L1 L2 {kc}` + `.op` | `Ok` |
-| 10 | `t11_collect_mode_per_line` | deck with an out-of-range K (line 2) and an unknown-ref K (line 3) + valid rest | both errors collected in deck line order |
-| 11 | `t11_subckt_k_renamed` | subckt body with `L1`/`L2`/`K1 L1 L2 0.9`, instantiated as `X1` with two ports + `.op` | `Ok` (references bind after renaming) |
+| 1 | `mutual_op_coupled_inductors_no_effect` | the circuit above + `K1 L1 L2 0.5` + `.op` | `Ok`, identical to the deck without the K line; waveforms contain no `i(K1)` |
+| 2 | `mutual_k_boundaries_accepted` | two K pairs with `k = 1` and `k = -1` + `.op` | `Ok` |
+| 3 | `mutual_k_out_of_range` | `K1 L1 L2 1.5` + `.op` | `K1: coupling coefficient '1.5' out of range (-1..1)` |
+| 4 | `mutual_unknown_inductor_reference` | `K1 L1 LX 0.5` + `.op` | `K1: coupling to non-existent inductor LX` |
+| 5 | `mutual_reference_not_an_inductor` | `K1 R1 L2 0.5` (and separately `K1 K2 L2 0.5` with a valid `K2` defined after it) | `K1: coupling to non-existent inductor R1` / `... inductor K2` |
+| 6 | `mutual_wrong_token_count` | `K1 L1 0.99` (fewer than two ind names) | `not a valid device line: 'K1 L1 0.99'` (R16 note: the last token is always `k`, so `K1 L1 L2` and `K1 L1 L2 0.5 extra` now fail as `invalid value '<last-token>'` instead) |
+| 7 | `mutual_forward_reference` | the `K` line **before** the `L` lines + `.op` | `Ok` |
+| 8 | `mutual_duplicate_k_name` | two `K1` lines | `duplicate device name 'K1'` |
+| 9 | `mutual_k_param_substitution` | `.param kc=0.75` + `K1 L1 L2 kc` and `K2 L1 L2 {kc}` + `.op` | `Ok` |
+| 10 | `mutual_collect_mode_per_line` | deck with an out-of-range K (line 2) and an unknown-ref K (line 3) + valid rest | both errors collected in deck line order |
+| 11 | `mutual_subckt_k_renamed` | subckt body with `L1`/`L2`/`K1 L1 L2 0.9`, instantiated as `X1` with two ports + `.op` | `Ok` (references bind after renaming) |
 
 ## R15 — `Rser=` on `L` lines (LTspice-specific compatibility feature)
 
@@ -2706,7 +2706,7 @@ feature, not a bug fix. It unblocks the webspice `Lumex.asc` netlist.
   check (`> 0`) runs first.
 - Any other `=`-parameter (e.g. `IC=`) on an `L` line, and any `=`-parameter
   on `R`/`C` lines, keeps the S1 error `unsupported parameter '<tok>'
-  (not yet implemented in stage S1)`.
+  (not yet implemented)`.
 - Two or more `=`-tokens on one `L` line, or an `=`-token in the value slot
   (`L1 1 2 Rser=5`), is a malformed line: `not a valid device line: '<line>'`.
 - `m=` multipliers are still rejected before this (unchanged).
@@ -2715,7 +2715,7 @@ feature, not a bug fix. It unblocks the webspice `Lumex.asc` netlist.
 
 ### R15 — required test cases
 
-All in `rgspice-core` unit tests (`t15_*`). The `.op` case uses a
+All in `rgspice-core` unit tests (`rser_*`). The `.op` case uses a
 hand-computed circuit: `V1 1 0 5` / `R1 1 2 95` / `L1 2 0 10 Rser=5`.
 In `.op` the inductor is still a short, so the branch row reads
 `v(2) = 5·i` with `i = 5/100 = 0.05`: `v(1)=5`, `v(2)=0.25`,
@@ -2723,14 +2723,14 @@ In `.op` the inductor is still a short, so the branch row reads
 
 | # | test | netlist (abridged) | expected |
 | --- | --- | --- | --- |
-| 1 | `t15_op_rser_dc_drop` | the circuit above + `.op` | `v(2)=0.25`, `i(R1)=i(L1)=0.05`, `i(V1)=−0.05` |
-| 2 | `t15_rser_zero_is_noop` | `V1 1 0 5` / `R1 1 2 95` / `L1 2 0 10 Rser=0` + `.op` | `v(2)=0`, `i(L1)=5/95` (identical to no `Rser`) |
-| 3 | `t15_rser_case_insensitive` | `Rser=5`, `rser=5`, `RSER=5` variants + `.op` | all `Ok`, identical results |
-| 4 | `t15_rser_param_substitution` | `.param Rs=5` + `L1 2 0 10 Rser={Rs}` + `.op` | `Ok`, same results as case 1 |
-| 5 | `t15_rser_negative` | `L1 2 0 10 Rser=-1` + `.op` | `L1: Rser value must be >= 0` |
-| 6 | `t15_rser_other_param_rejected` | `L1 1 2 10 IC=1` and `R1 1 0 1k Rser=5` | `unsupported parameter 'IC=1' ...` / `unsupported parameter 'Rser=5' ...` |
-| 7 | `t15_rser_malformed_positions` | `L1 1 2 Rser=5` and `L1 1 2 10 Rser=5 Rser=5` | `not a valid device line: '<line>'` |
-| 8 | `t15_subckt_rser_renamed` | subckt body `L1 1 2 10 Rser=5`, instantiated + `.op` | `Ok` |
+| 1 | `rser_op_dc_drop` | the circuit above + `.op` | `v(2)=0.25`, `i(R1)=i(L1)=0.05`, `i(V1)=−0.05` |
+| 2 | `rser_zero_is_noop` | `V1 1 0 5` / `R1 1 2 95` / `L1 2 0 10 Rser=0` + `.op` | `v(2)=0`, `i(L1)=5/95` (identical to no `Rser`) |
+| 3 | `rser_case_insensitive` | `Rser=5`, `rser=5`, `RSER=5` variants + `.op` | all `Ok`, identical results |
+| 4 | `rser_param_substitution` | `.param Rs=5` + `L1 2 0 10 Rser={Rs}` + `.op` | `Ok`, same results as case 1 |
+| 5 | `rser_negative` | `L1 2 0 10 Rser=-1` + `.op` | `L1: Rser value must be >= 0` |
+| 6 | `rser_other_param_rejected` | `L1 1 2 10 IC=1` and `R1 1 0 1k Rser=5` | `unsupported parameter 'IC=1' ...` / `unsupported parameter 'Rser=5' ...` |
+| 7 | `rser_malformed_positions` | `L1 1 2 Rser=5` and `L1 1 2 10 Rser=5 Rser=5` | `not a valid device line: '<line>'` |
+| 8 | `rser_subckt_renamed` | subckt body `L1 1 2 10 Rser=5`, instantiated + `.op` | `Ok` |
 
 ## R16 — multi-inductor `K` lines (LTspice variable-length syntax)
 
@@ -2761,22 +2761,22 @@ Behavior changes vs. the R11 two-name form (recorded, tests updated):
 
 ### R16 — required test cases
 
-All in `rgspice-core` unit tests (`t16_*`), on the R11 base circuit
+All in `rgspice-core` unit tests (`mutual_*`), on the R11 base circuit
 (`V1 1 0 5` / `R1 1 2 100` / `L1 2 0 1m` / `L2 3 0 1m` plus a third
 inductor `L3 4 0 1m` where a third name is needed). The `.op` cases assert
 the R11 invariant: identical results with and without the multi-K line.
 
 | # | test | netlist (abridged) | expected |
 | --- | --- | --- | --- |
-| 1 | `t16_op_multi_k_no_effect` | base + `K1 L1 L2 L3 0.99` + `.op` | `Ok`, identical to the deck without the K line; no `i(K1)` waveform |
-| 2 | `t16_multi_k_lumex_shape` | two 3-inductor K lines (`K1 L1 L2 L3 1`, `K2 L2 L3 L1 -1`) + `.op` | `Ok` (the Lumex `K1 L1 L2 L5 1` shape; k bounds inclusive) |
-| 3 | `t16_multi_k_unknown_name` | base + `K1 L1 L2 LX 1` + `.op` | `K1: coupling to non-existent inductor LX` |
-| 4 | `t16_multi_k_reference_not_an_inductor` | base + `K1 L1 L2 R1 1` + `.op` | `K1: coupling to non-existent inductor R1` |
-| 5 | `t16_multi_k_out_of_range` | base + `K1 L1 L2 L3 1.5` + `.op` | `K1: coupling coefficient '1.5' out of range (-1..1)` |
-| 6 | `t16_duplicate_ind_within_line` | base + `K1 L1 L1 0.5` + `.op` | `K1: duplicate inductor reference 'L1'` |
-| 7 | `t16_too_few_tokens` | base + `K1 L1 0.99` + `.op` | `not a valid device line: 'K1 L1 0.99'` |
-| 8 | `t16_k_param_substitution` | `.param kc=0.5` + `K1 L1 L2 L3 {kc}` + `.op` | `Ok` |
-| 9 | `t16_subckt_multi_k_renamed` | subckt body with `L1`/`L2`/`L3` + `K1 L1 L2 L3 0.9`, instantiated + `.op` | `Ok` (all refs bind after renaming) |
+| 1 | `mutual_multi_op_no_effect` | base + `K1 L1 L2 L3 0.99` + `.op` | `Ok`, identical to the deck without the K line; no `i(K1)` waveform |
+| 2 | `mutual_multi_lumex_shape` | two 3-inductor K lines (`K1 L1 L2 L3 1`, `K2 L2 L3 L1 -1`) + `.op` | `Ok` (the Lumex `K1 L1 L2 L5 1` shape; k bounds inclusive) |
+| 3 | `mutual_multi_unknown_name` | base + `K1 L1 L2 LX 1` + `.op` | `K1: coupling to non-existent inductor LX` |
+| 4 | `mutual_multi_reference_not_an_inductor` | base + `K1 L1 L2 R1 1` + `.op` | `K1: coupling to non-existent inductor R1` |
+| 5 | `mutual_multi_out_of_range` | base + `K1 L1 L2 L3 1.5` + `.op` | `K1: coupling coefficient '1.5' out of range (-1..1)` |
+| 6 | `mutual_duplicate_ind_within_line` | base + `K1 L1 L1 0.5` + `.op` | `K1: duplicate inductor reference 'L1'` |
+| 7 | `mutual_too_few_tokens` | base + `K1 L1 0.99` + `.op` | `not a valid device line: 'K1 L1 0.99'` |
+| 8 | `mutual_multi_k_param_substitution` | `.param kc=0.5` + `K1 L1 L2 L3 {kc}` + `.op` | `Ok` |
+| 9 | `mutual_multi_subckt_renamed` | subckt body with `L1`/`L2`/`L3` + `K1 L1 L2 L3 0.9`, instantiated + `.op` | `Ok` (all refs bind after renaming) |
 
 ## R17 — Subcircuit pin currents (`i(<chain>:<port>)`)
 
@@ -2922,12 +2922,12 @@ order. Existing waveform names, values and order are unchanged.
 
 ### R17 — required test cases
 
-All in `rgspice-core` (`t17_*`), `.op` analyses.
+All in `rgspice-core` (`pin_current_*`), `.op` analyses.
 
 | # | test | netlist (abridged) | expected |
 | --- | --- | --- | --- |
-| 1 | `t17_resistive_divider_exact` | `.subckt div a b` + `Rp a m 1k` + `Rn m b 4k` + `.ends`; `x1 1 0 div`; `V1 1 0 5` | `i(x1:1) = +1e-3`, `i(x1:2) = −1e-3` (exact); sum 0; ground pin at port 2 |
-| 2 | `t17_pin_kcl_nonlinear` | subckt body with `D`/`Q`/`J` + a bias network; instantiated + `.op` | pin-current sum per instance = 0 (within tolerance); diode terminal current = `cd` |
-| 3 | `t17_nested_chain` | `.subckt` body instantiating another `.subckt`; outer instance + `.op` | `i(x9.x1:1)` present and finite; nested pin sums to 0 |
-| 4 | `t17_dangling_pin_zero` | a subckt pin whose net carries no internal-device terminal (unconnected formal) | that pin's current = 0; other pins unaffected |
-| 5 | `t17_existing_waveforms_unchanged` | deck with a subckt + `.op`, compared against the same deck without R17 consumption | the `v(...)`/`i(<name>)` waveforms are identical (names, values, order); pin currents only appended |
+| 1 | `pin_current_resistive_divider_exact` | `.subckt div a b` + `Rp a m 1k` + `Rn m b 4k` + `.ends`; `x1 1 0 div`; `V1 1 0 5` | `i(x1:1) = +1e-3`, `i(x1:2) = −1e-3` (exact); sum 0; ground pin at port 2 |
+| 2 | `pin_current_kcl_nonlinear` | subckt body with `D`/`Q`/`J` + a bias network; instantiated + `.op` | pin-current sum per instance = 0 (within tolerance); diode terminal current = `cd` |
+| 3 | `pin_current_nested_chain` | `.subckt` body instantiating another `.subckt`; outer instance + `.op` | `i(x9.x1:1)` present and finite; nested pin sums to 0 |
+| 4 | `pin_current_dangling_pin_zero` | a subckt pin whose net carries no internal-device terminal (unconnected formal) | that pin's current = 0; other pins unaffected |
+| 5 | `pin_current_existing_waveforms_unchanged` | deck with a subckt + `.op`, compared against the same deck without R17 consumption | the `v(...)`/`i(<name>)` waveforms are identical (names, values, order); pin currents only appended |

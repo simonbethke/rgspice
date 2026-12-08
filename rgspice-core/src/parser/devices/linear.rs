@@ -1,5 +1,5 @@
-//! The linear S1 device lines: `R`/`C`/`L`/`V`/`I` elements (including
-//! the R15 `Rser` inductor parameter) and the R11/R16 `K` mutual
+//! The linear device lines: `R`/`C`/`L`/`V`/`I` elements (including
+//! the `Rser` inductor parameter) and the `K` mutual
 //! inductance lines.
 
 use crate::error::{Error, Result};
@@ -7,15 +7,15 @@ use crate::netlist::{Circuit, Device, Element, ElementKind, Mutual, NodeRef};
 use crate::parser::sources::spec_source;
 use crate::parser::{is_multiplier, node, rejoin, ParamContext, Statement};
 
-/// Handle one `K` mutual inductance line (R11/R16): the LTspice
+/// Handle one `K` mutual inductance line: the LTspice
 /// variable-length form `K<name> <ind1> <ind2> [<ind3> …] <k>` — the last
-/// token is the coupling coefficient at a value position (T1a substitution
+/// token is the coupling coefficient at a value position (param substitution
 /// applies), all tokens before it are coupled inductor **names** (2 or
 /// more). The reference check is the `resolve_mutual` post-pass (forward
 /// references are valid, like the `H`/`F` control refs). The −1..1 range is
 /// a user decision diverging from C's warn-only check; the `k` parse runs
 /// before the inductor-count check, so `K1 L1 L2` reports
-/// `invalid value 'L2'` (docs "R16" in `netlist-subset.md`).
+/// `invalid value 'L2'`.
 pub(super) fn device_mutual(
     circuit: &mut Circuit,
     name: &str,
@@ -64,7 +64,7 @@ pub(super) fn device_mutual(
     Ok(())
 }
 
-/// Handle one linear (S1) device line.
+/// Handle one linear device line.
 pub(super) fn device_lin(
     circuit: &mut Circuit,
     kind: ElementKind,
@@ -91,7 +91,7 @@ pub(super) fn device_lin(
         ElementKind::R | ElementKind::C => {
             if let Some(param) = stmt.rest.iter().find(|t| t.contains('=')) {
                 return Err(Error::at(
-                    format!("unsupported parameter '{param}' (not yet implemented in stage S1)"),
+                    format!("unsupported parameter '{param}' (not yet implemented)"),
                     stmt.line,
                 ));
             }
@@ -143,12 +143,12 @@ pub(super) fn device_lin(
     }
 }
 
-/// Handle an inductor line `L a b <L> [Rser=<R>]` (R15). `Rser` is the
+/// Handle an inductor line `L a b <L> [Rser=<R>]`. `Rser` is the
 /// optional 4th trailing token (key case-insensitive, exactly one `=`-token);
 /// its value is at a value position (`.param` substitution applies) and must
 /// be finite and >= 0. `Rser=0` is a no-op. Any other `=`-parameter keeps the
-/// S1 error; two `=`-tokens or an `=`-token anywhere other than the 4th slot
-/// is a malformed device line.
+/// `unsupported parameter` error; two `=`-tokens or an `=`-token anywhere
+/// other than the 4th slot is a malformed device line.
 fn device_inductor(
     circuit: &mut Circuit,
     name: &str,
@@ -185,7 +185,7 @@ fn device_inductor(
         };
         if !key.eq_ignore_ascii_case("rser") {
             return Err(Error::at(
-                format!("unsupported parameter '{token}' (not yet implemented in stage S1)"),
+                format!("unsupported parameter '{token}' (not yet implemented)"),
                 stmt.line,
             ));
         }

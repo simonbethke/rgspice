@@ -1,5 +1,5 @@
-//! The controlled-source device lines: `H`/`F` (ccvs/cccs, T1a) and
-//! `E`/`G` (vcvs/vccs, T1a) including the R3 `VALUE={expr}` behavioral
+//! The controlled-source device lines: `H`/`F` (ccvs/cccs) and
+//! `E`/`G` (vcvs/vccs) including the `VALUE={expr}` behavioral
 //! form.
 
 use crate::error::{Error, Result};
@@ -10,7 +10,7 @@ use crate::parser::{node, rejoin, ParamContext, Statement};
 
 use super::value_expression_start;
 
-/// Handle one `H` (ccvs) line: `Hn n+ n- cbr gain` (T1a). The control
+/// Handle one `H` (ccvs) line: `Hn n+ n- cbr gain`. The control
 /// source `cbr` is resolved in the `resolve_controls` post-pass.
 pub(super) fn device_cvcs(
     circuit: &mut Circuit,
@@ -48,12 +48,12 @@ pub(super) fn device_cvcs(
     Ok(())
 }
 
-/// Handle one behavioral E/G line with a `VALUE={expr}` expression (R3):
+/// Handle one behavioral E/G line with a `VALUE={expr}` expression:
 /// `En n+ n- VALUE={expr}`. The trailing tokens are rejoined with spaces
 /// (continuations were spliced before tokenization), the `VALUE=` prefix
 /// is stripped, the outer braces of `VALUE={...}` are removed when both
-/// are present, and the body is parsed with the expression grammar (R3
-/// contract). Parameter references are folded scope-resolved at parse
+/// are present, and the body is parsed with the expression grammar.
+/// Parameter references are folded scope-resolved at parse
 /// time; only node voltages remain for evaluation.
 fn device_expression(
     circuit: &mut Circuit,
@@ -76,7 +76,7 @@ fn device_expression(
     if body.is_empty() {
         return Err(Error::at("missing expression".to_string(), stmt.line));
     }
-    // Contract (R3 error table): any syntax error surfaces as
+    // Contract: any syntax error surfaces as
     // `invalid expression '<expr>'` with the source line; the parser's
     // own message is kept for the expression unit tests only.
     let tree = expression::parse(body)
@@ -93,8 +93,8 @@ fn device_expression(
     Ok(())
 }
 
-/// Handle one `E` (vcvs) line: `En n+ n- cpos cneg gain` (T1a) or
-/// `En n+ n- VALUE={expr}` (R3).
+/// Handle one `E` (vcvs) line: `En n+ n- cpos cneg gain` or
+/// `En n+ n- VALUE={expr}`.
 pub(super) fn device_vvcs(
     circuit: &mut Circuit,
     name: &str,
@@ -142,8 +142,8 @@ pub(super) fn device_vvcs(
     Ok(())
 }
 
-/// Handle one `G` (vccs) line: `Gn n+ n- cpos cneg gain` (T1a) or
-/// `Gn n+ n- VALUE={expr}` (R3).
+/// Handle one `G` (vccs) line: `Gn n+ n- cpos cneg gain` or
+/// `Gn n+ n- VALUE={expr}`.
 pub(super) fn device_vccs(
     circuit: &mut Circuit,
     name: &str,
@@ -191,7 +191,7 @@ pub(super) fn device_vccs(
     Ok(())
 }
 
-/// Handle one `F` (cccs) line: `Fn n+ n- cbr gain` (T1a). The control
+/// Handle one `F` (cccs) line: `Fn n+ n- cbr gain`. The control
 /// source `cbr` is resolved in the `resolve_controls` post-pass.
 pub(super) fn device_cccs(
     circuit: &mut Circuit,

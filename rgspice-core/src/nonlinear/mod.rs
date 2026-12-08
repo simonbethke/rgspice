@@ -1,11 +1,10 @@
-//! Stage S2 nonlinear `.op` solver: the faithful C `CKTop` chain
+//! Nonlinear `.op` solver: the faithful C `CKTop` chain
 //! (`cktop.c`), `NIiter` protocol (`niiter.c`), convergence test
 //! (`niconv.c`), the gmin/source ladders and the diode (level 1), BJT,
 //! JFET and switch loads (`dioload.c`, `diotemp.c`, `bjtload.c`,
 //! `bjttemp.c`, `jfetload.c`, `jfettemp.c`, `swload.c`) plus the shared
 //! junction limiters (`devsup.c`). Normative contract:
-//! `docs/netlist-subset.md`, sections "S2 — solver", "Diode", "BJT",
-//! "Switch" and "Ladders".
+//! `docs/netlist-subset.md`.
 
 mod bjt;
 mod circuit;
@@ -57,7 +56,8 @@ pub(crate) enum NiResult {
     Singular,
 }
 
-/// One R3 behavioral `VALUE={expr}` E/G source (docs "R3"): the parsed
+/// One behavioral `VALUE={expr}` E/G source (see `netlist-subset.md`):
+/// the parsed
 /// expression (parameters folded at parse time) and its MNA coordinates.
 pub(super) struct ExpressionState {
     /// Output positive node (external index); `None` when grounded.
@@ -72,7 +72,7 @@ pub(super) struct ExpressionState {
     pub(super) expression: expression::Node,
     /// Netlist line (error reporting).
     pub(super) line: u32,
-    /// R18: precomputed Jacobian ASTs — `(external node index, ∂expr/∂v(n))`
+    /// Precomputed Jacobian ASTs — `(external node index, ∂expr/∂v(n))`
     /// for every node the expression references and that exists in the
     /// circuit. `differentiate` is structural (iteration-independent), so
     /// the ASTs are built once here instead of per Newton iteration.
@@ -80,14 +80,13 @@ pub(super) struct ExpressionState {
     /// stamps and `jsum` terms are bit-identical no-ops (matrix entries
     /// start at +0.0 and only ever receive `+=`, so they are never −0.0).
     pub(super) jacs: Vec<(usize, expression::Node)>,
-    /// R17: the constant part `f(rhs_old) − Σ J_k·rhs_old[k]` of the last
+    /// The constant part `f(rhs_old) − Σ J_k·rhs_old[k]` of the last
     /// load's linearization; the stamped `G` output current at the final
-    /// solution is `i0 + Σ J_k(rhs_old)·x[k]` (docs "R17 — Terminal
-    /// currents per device").
+    /// solution is `i0 + Σ J_k(rhs_old)·x[k]` (see `netlist-subset.md`).
     pub(super) i0: f64,
 }
 
-/// Evaluate a parsed expression against a solution vector (R3): the
+/// Evaluate a parsed expression against a solution vector: the
 /// parameter map is empty (the parser folds parameters to constants at
 /// parse time); node voltages come from `sol` by name (`0`/`gnd` → 0.0,
 /// an unknown name is an error).
@@ -115,7 +114,7 @@ pub(super) fn eval_expression(
     expression::eval(x_expr, &env)
 }
 
-/// Per-solve timing breakdown for the R18 bench harness (test-only; the
+/// Per-solve timing breakdown for the bench harness (test-only; the
 /// counters are compiled out of production builds).
 #[cfg(test)]
 #[derive(Debug, Default)]

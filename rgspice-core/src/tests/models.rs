@@ -8,7 +8,7 @@ use crate::netlist::ModelDef;
 use crate::simulate;
 
 #[test]
-fn s2_tnom_celsius_to_kelvin() {
+fn tnom_celsius_to_kelvin() {
     // `tref`/`tnom` are parsed in °C (+273.15); diode default is 300.15 K.
     assert_eq!(
         diode_model_of(&parsed(".model DM d tref 25"), "DM").tnom,
@@ -31,16 +31,16 @@ fn s2_tnom_celsius_to_kelvin() {
 }
 
 #[test]
-fn s2_level_dispatch() {
+fn level_dispatch() {
     // Diode: level ≠ 1 is an error (0.4 truncates to 0).
     expect_parse_err(
         ".model DM d level=2",
-        "diode model level 2 not supported in stage S2",
+        "diode model level 2 not supported",
         Some(1),
     );
     expect_parse_err(
         ".model DM d level 0.4",
-        "diode model level 0 not supported in stage S2",
+        "diode model level 0 not supported",
         Some(1),
     );
     assert!(matches!(
@@ -50,17 +50,17 @@ fn s2_level_dispatch() {
     // BJT: 0/1/2 and out-of-range (→1) are OK; 4/9 are VBIC; the rest errors.
     expect_parse_err(
         ".model BM npn level=4",
-        "model level 4 (VBIC) not supported in stage S2",
+        "model level 4 (VBIC) not supported",
         Some(1),
     );
     expect_parse_err(
         ".model BM npn level 9",
-        "model level 9 (VBIC) not supported in stage S2",
+        "model level 9 (VBIC) not supported",
         Some(1),
     );
     expect_parse_err(
         ".model BM npn level=5",
-        "model level 5 not supported in stage S2",
+        "model level 5 not supported",
         Some(1),
     );
     for lv in [
@@ -93,26 +93,26 @@ fn s2_level_dispatch() {
 }
 
 #[test]
-fn s2_model_param_rules_3_4_5() {
+fn model_param_rules_3_4_5() {
     // Rule 4: the full token as written is quoted.
     expect_parse_err(
         ".model DM d jsw=1",
-        "parameter 'jsw=1' not supported in stage S2",
+        "parameter 'jsw=1' not supported",
         Some(1),
     );
     expect_parse_err(
         ".model DM d temp=300",
-        "parameter 'temp=300' not supported in stage S2",
+        "parameter 'temp=300' not supported",
         Some(1),
     );
     expect_parse_err(
         ".model BM npn quasimod=1",
-        "parameter 'quasimod=1' not supported in stage S2",
+        "parameter 'quasimod=1' not supported",
         Some(1),
     );
     expect_parse_err(
         ".model SM sw gon=1e-3",
-        "parameter 'gon=1e-3' not supported in stage S2",
+        "parameter 'gon=1e-3' not supported",
         Some(1),
     );
     // Rule 5: not in any C table.
@@ -143,7 +143,7 @@ fn s2_model_param_rules_3_4_5() {
 }
 
 #[test]
-fn s2_type_flags_and_subs() {
+fn type_flags_and_subs() {
     // The last `npn`/`pnp` token wins; `subs` follows the final type.
     let ca = parsed(".model BM npn pnp");
     let a = bjt_model_of(&ca, "BM");
@@ -166,7 +166,7 @@ fn s2_type_flags_and_subs() {
 }
 
 #[test]
-fn s2_flag_values_and_warnings() {
+fn flag_values_and_warnings() {
     // A flag with an attached value: parsed (validated) and discarded.
     assert!(diode_model_of(&parsed(".model DM d off=1"), "DM").def_off);
     assert!(bjt_model_of(&parsed(".model BM npn off=0"), "BM").def_off);
@@ -195,7 +195,7 @@ fn s2_flag_values_and_warnings() {
 }
 
 #[test]
-fn s2_model_line_errors() {
+fn model_line_errors() {
     expect_parse_err(".model A-B d", "invalid model name 'A-B'", Some(1));
     expect_parse_err(
         ".model DM d\n.model DM d",
@@ -211,10 +211,10 @@ fn s2_model_line_errors() {
     );
     expect_parse_err(".model X x", "unknown model type 'x'", Some(1));
     expect_parse_err(".model X d=1", "unknown model type 'd=1'", Some(1));
-    // The type token matches case-insensitively (R7): `D` parses (see
-    // `s2_model_case_and_parens`); unknown types are quoted as written.
+    // The type token matches case-insensitively: `D` parses (see
+    // `model_case_and_parens`); unknown types are quoted as written.
     expect_parse_err(".model X DIO", "unknown model type 'DIO'", Some(1));
-    // R8: `njf`/`pjf` are now valid JFET model types (case-insensitive),
+    // `njf`/`pjf` are valid JFET model types (case-insensitive),
     // so `.model X njf` parses instead of erroring.
     assert!(matches!(
         parsed(".model X njf").models[0].def,
@@ -227,8 +227,8 @@ fn s2_model_line_errors() {
 }
 
 #[test]
-fn s2_model_case_and_parens() {
-    // R7: `.model` lines accept the LTspice writing style — case-insensitive
+fn model_case_and_parens() {
+    // `.model` lines accept the LTspice writing style — case-insensitive
     // type tokens and parameter names, `(`/`)` as token separators.
     // Upper-case type, lower-case params (space form).
     assert_eq!(
@@ -265,7 +265,7 @@ fn s2_model_case_and_parens() {
     // Switch: upper-case type and param name.
     assert_eq!(switch_model_of(&parsed(".model SM SW VT=1"), "SM").vt, 1.0);
     // Parens elsewhere are untouched: `.param` expressions keep their
-    // tokenization, and `VALUE={expr}` sources (E/G only, R3) may contain
+    // tokenization, and `VALUE={expr}` sources (E/G only) may contain
     // parens inside the braces.
     let r = simulate(".op\n.param x=(1+2)*3\nV1 1 0 {x}\n").unwrap();
     assert!(close(waveform_value(&r, "v(1)"), 9.0));
@@ -274,7 +274,7 @@ fn s2_model_case_and_parens() {
 }
 
 #[test]
-fn s2_two_pass_ordering() {
+fn two_pass_ordering() {
     // Models may appear after the device lines that use them.
     let circuit = parsed("D1 1 0 DM\n.model DM d is=2e-14");
     assert_eq!(diode_of(&circuit, "D1").model, "DM");
@@ -294,7 +294,7 @@ fn s2_two_pass_ordering() {
     // An undeclared model token on a D line is C's (3rd) thermal node.
     expect_parse_err(
         ".model DM d\nD1 1 0 NOPE",
-        "diode thermal (3rd) node not supported in stage S2",
+        "diode thermal (3rd) node not supported",
         Some(2),
     );
     // A declared model of the wrong type.
@@ -304,27 +304,27 @@ fn s2_two_pass_ordering() {
 }
 
 #[test]
-fn s2_error_precedence() {
+fn error_precedence() {
     // The `.op` check fires before the solve (parses fine).
     expect_err(
         "V1 1 0 5\nD1 1 0 DM\n.model DM d",
-        "no analysis specified — stage S1 supports only '.op'",
+        "no analysis specified — only '.op' is supported",
         None,
     );
     // Parse errors still win over the checks.
     expect_err(
         ".op\nD1 1 0 NOPE",
-        "diode thermal (3rd) node not supported in stage S2",
+        "diode thermal (3rd) node not supported",
         Some(2),
     );
 }
 
 #[test]
-fn s2_model_case_paren() {
-    // Required case 6 (`model_case_paren`, netlist-subset.md "S2 — required
-    // test cases"): the LTspice writing style (upper-case type/param names,
+fn model_case_paren() {
+    // Required case 6 (`model_case_paren`): the LTspice writing style
+    // (upper-case type/param names,
     // paren form, upper-case value suffix) must give the same operating
-    // point as `s2_diode_clamp`.
+    // point as `diode_clamp`.
     let r = simulate(".op\nV1 1 0 5\nR1 1 2 1k\nD1 2 0 DM\n.model DM D(IS=1E-14 N=1)").unwrap();
     let v2 = waveform_value(&r, "v(2)");
     assert!((v2 - 0.6928).abs() <= 0.005, "v(2)={v2}");

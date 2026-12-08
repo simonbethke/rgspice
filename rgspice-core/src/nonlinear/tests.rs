@@ -93,7 +93,7 @@ fn bjt_state(is: f64, tnom: f64, temp: f64) -> BjtState {
         icvbe: None,
         icvce: None,
     };
-    let mut bm = BjtModel::s2_defaults(1, tnom);
+    let mut bm = BjtModel::defaults(1, tnom);
     bm.is = is;
     let opts = Options {
         temp,

@@ -1,4 +1,4 @@
-//! The T1b renaming of an expanded instance: instance/device-name renames,
+//! The renaming of an expanded instance: instance/device-name renames,
 //! node renames (formal-port mapping + chain prefix, ground never renamed)
 //! and the body device-line rename (C `translate` + `devmodtranslate`).
 
@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use crate::parser::devices::value_expression_start;
 use crate::parser::Statement;
 
-/// True for a subcircuit-instance token (T1b): an `x`/`X` prefix with a
+/// True for a subcircuit-instance token: an `x`/`X` prefix with a
 /// non-empty name remainder. Invalid `x`-tokens (a bare `x`, a dotted
 /// name) are not instance lines; they fall through as device lines.
 pub(crate) fn is_inst_token(token: &str) -> bool {
@@ -21,7 +21,7 @@ pub(crate) fn is_inst_token(token: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// The device-name rename of an expanded instance (T1b; C
+/// The device-name rename of an expanded instance (C
 /// `translate_inst_name`, `subckt.c:1156`): a token whose first character
 /// is `x`/`X` (an instance line) becomes `<chain>.<tok>`; any other
 /// token becomes `<firstchar>.<chain>.<tok>`.
@@ -36,7 +36,7 @@ pub(crate) fn inst_rename(token: &str, chain: &str) -> String {
     }
 }
 
-/// The node rename of an expanded instance (T1b; C `translate_node_name`
+/// The node rename of an expanded instance (C `translate_node_name`
 /// and `gettrans`, `subckt.c:1132/1664`): ground `0`/`gnd` is never
 /// renamed (checked first), then the formal-port mapping, then the chain
 /// prefix.
@@ -58,8 +58,8 @@ fn in_body_models(name: &str, models: &[String]) -> bool {
     models.iter().any(|m| m == name)
 }
 
-/// Rename the `V(node…)` arguments inside an expression body (R3/T1b:
-/// node tokens are instance-scoped, C `translate`). A char scan finds
+/// Rename the `V(node…)` arguments inside an expression body (node tokens
+/// are instance-scoped, C `translate`). A char scan finds
 /// case-insensitive `v(` whose preceding character is not part of an
 /// identifier; the argument list is split on `,` and each node is renamed
 /// with `rename_node`. An unterminated `(` copies the rest verbatim (the
@@ -99,7 +99,7 @@ fn rename_expression_nodes(body: &str, chain: &str, port_map: &[(String, String)
 }
 
 /// The token rename of one body device line of an expanded instance
-/// (T1b; C `translate` + `devmodtranslate`, `subckt.c`): the device name
+/// (C `translate` + `devmodtranslate`, `subckt.c`): the device name
 /// (the `translate_inst_name` rule), the node tokens (`rename_node`), and
 /// the references to the models of the same body (`<chain>:<name>`). The
 /// value, gain and parameter tokens are untouched (resolved later in the
@@ -190,7 +190,7 @@ pub(super) fn rename_device(
         }
         'k' => {
             if rest.len() >= 2 {
-                // R16: all but the last token are coupled inductor device
+                // All but the last token are coupled inductor device
                 // names, translated with `translate_inst_name` (C:
                 // `numdevs`/`inpcom.c`); the coefficient token is untouched.
                 let n = rest.len() - 1;
@@ -201,7 +201,7 @@ pub(super) fn rename_device(
         }
         'e' | 'g' => {
             if rest.len() >= 3 && value_expression_start(&rest[2]) {
-                // R3 expression form: the two output nodes are renamed,
+                // Expression form: the two output nodes are renamed,
                 // and the `V(...)` node arguments inside the expression
                 // body are renamed textually (the expression itself is
                 // otherwise untouched; the device pass parses it).
@@ -212,7 +212,7 @@ pub(super) fn rename_device(
                 rest.truncate(2);
                 // The `VALUE=` prefix is re-attached (uppercase spelling;
                 // the match is case-insensitive) so the device pass
-                // still recognizes the R3 form after renaming.
+                // still recognizes the expression form after renaming.
                 rest.push(format!("VALUE={body}"));
             } else {
                 for t in rest.iter_mut().take(4) {

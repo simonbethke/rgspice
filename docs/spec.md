@@ -263,7 +263,7 @@ MOSFETs, `.ic`, `.control`; model types other than
 `d`/`npn`/`pnp`/`njf`/`pjf`/`sw`
 (matched case-insensitively; `unknown model type '<tok>'`, quoted as
 written); model/instance parameters outside the S2/R8 set
-(`parameter '<tok>' not supported in stage S2`,
+(`parameter '<tok>' not supported`,
 `unknown instance parameter '<tok>'`).
 
 ### Numeric values and units
@@ -390,7 +390,7 @@ All failures return `Err(Error { message, line })`:
 
 | Condition | Message (exact) |
 | --- | --- |
-| no `.op` in netlist | `no analysis specified — stage S1 supports only '.op'` |
+| no `.op` in netlist | `no analysis specified — only '.op' is supported` |
 | no element touches `0`/`gnd` | `circuit has no reference node '0' (or 'gnd')` |
 | singular matrix in solve | `singular matrix in .op — a node has no DC path to the reference, or ideal voltage sources form a loop without resistance` |
 | unknown device prefix | `unrecognized device '<token>'` |
@@ -400,12 +400,12 @@ All failures return `Err(Error { message, line })`:
 | unknown `.options` key | `unknown .options key '<key>'` |
 | duplicate device name | `duplicate device name '<name>'` |
 | D/Q/S/J line names an undeclared or wrong-type model (S2/R8) | `unknown model '<tok>'` |
-| model/instance parameter outside the S2 set (S2) | `parameter '<tok>' not supported in stage S2` |
+| model/instance parameter outside the S2 set (S2) | `parameter '<tok>' not supported` |
 | unknown model-line parameter (S2) | `unrecognized parameter '<tok>'` |
 | unknown instance parameter (S2) | `unknown instance parameter '<tok>'` |
-| `D` line with a 3rd (thermal) node (S2) | `diode thermal (3rd) node not supported in stage S2` |
-| unsupported BJT model level (S2) | `model level <n> not supported in stage S2` (level 4/9: `model level <n> (VBIC) not supported in stage S2`) |
-| unsupported diode model level (S2) | `diode model level <n> not supported in stage S2` |
+| `D` line with a 3rd (thermal) node (S2) | `diode thermal (3rd) node not supported` |
+| unsupported BJT model level (S2) | `model level <n> not supported` (level 4/9: `model level <n> (VBIC) not supported`) |
+| unsupported diode model level (S2) | `diode model level <n> not supported` |
 | unsupported JFET model level (R8; every level except absent/0/1) | `jfet model level <n> not supported` |
 | duplicate model name (S2) | `duplicate model name '<name>'` |
 | `.model` type other than `d`/`npn`/`pnp`/`njf`/`pjf`/`sw` (S2/R8, matched case-insensitively) | `unknown model type '<tok>'` (quoted as written) |

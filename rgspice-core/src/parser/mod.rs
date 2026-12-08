@@ -1,4 +1,4 @@
-//! Netlist parsing (stages S1–S2, T1a, T1b). The grammar is normative in
+//! Netlist parsing. The grammar is normative in
 //! `docs/netlist-subset.md`; device semantics are C-verified against
 //! `ngspice-ngspice/`.
 
@@ -27,13 +27,13 @@ mod subcircuits;
 #[cfg(test)]
 mod tests;
 
-/// The maximum number of errors kept in collect mode (R10, docs "R10 —
-/// Multi-error collection at the parse level"): the first 50 distinct
+/// The maximum number of errors kept in collect mode (see
+/// `netlist-subset.md`): the first 50 distinct
 /// errors; later ones are dropped (parsing continues).
 const MAX_COLLECTED_ERRORS: usize = 50;
 
-/// Error handling of one `parse_impl` run (R10, docs "R10 — Multi-error
-/// collection at the parse level"). Fail-fast mode (`collect == false`)
+/// Error handling of one `parse_impl` run (see `netlist-subset.md`,
+/// multi-error collection). Fail-fast mode (`collect == false`)
 /// hands the first error back to the caller, exactly like the `?`
 /// operator did before; collect mode records every error — deduplicated
 /// by `(message, line)`, capped at `MAX_COLLECTED_ERRORS` — and lets the
@@ -91,25 +91,25 @@ pub(crate) struct Statement {
 /// The device prefix (case-insensitive) and the name remainder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DevicePrefix {
-    /// A linear S1 element.
+    /// A linear element.
     Lin(ElementKind),
-    /// A diode (S2).
+    /// A diode.
     Diode,
-    /// A BJT (S2).
+    /// A BJT.
     Bjt,
-    /// A JFET (R8).
+    /// A JFET.
     Jfet,
-    /// A voltage-controlled switch (S2).
+    /// A voltage-controlled switch.
     Switch,
-    /// A current-controlled voltage source (T1a).
+    /// A current-controlled voltage source.
     Cvcs,
-    /// A voltage-controlled voltage source (T1a).
+    /// A voltage-controlled voltage source.
     Vvcs,
-    /// A voltage-controlled current source (T1a).
+    /// A voltage-controlled current source.
     Vccs,
-    /// A current-controlled current source (T1a).
+    /// A current-controlled current source.
     Cccs,
-    /// A mutual inductance coupling (R11).
+    /// A mutual inductance coupling.
     Mutual,
 }
 
@@ -119,7 +119,7 @@ struct ModelLine {
     rest: Vec<String>,
     line: u32,
     /// The formal-parameter context the line was emitted from by the
-    /// subcircuit expander (T1b); None for a top-level line.
+    /// subcircuit expander; None for a top-level line.
     ctx: Option<usize>,
 }
 
@@ -130,9 +130,9 @@ enum DotKind {
     /// A `.model <name> …` line; the parameters follow the name.
     Model { name: String },
     /// A `.options` line; deferred until the `.param` table is built
-    /// (T1a, docs "T1a — .param", error precedence).
+    /// (error precedence, see `netlist-subset.md`).
     Options,
-    /// A `.param` line; deferred until pass 1 is complete (T1a).
+    /// A `.param` line; deferred until pass 1 is complete.
     Param,
 }
 
@@ -143,9 +143,9 @@ enum LineKind {
     Device,
 }
 
-/// The value-lookup context for one flattened statement (T1b): the T1a
+/// The value-lookup context for one flattened statement: the
 /// substitution with the instance's formal values and the valueless-formal
-/// check (reported at the `X` line, docs "T1b — errors").
+/// check (reported at the `X` line, see `netlist-subset.md`).
 pub(crate) struct ParamContext<'a> {
     params: &'a HashMap<String, f64>,
     unvalued: &'a HashSet<String>,
@@ -155,11 +155,11 @@ pub(crate) struct ParamContext<'a> {
 
 impl<'a> ParamContext<'a> {
     /// A value at a value position: a valueless formal of the enclosing
-    /// instance is an error at the `X` line (bare name or `{name}` brace,
-    /// R3); otherwise the T1a substitution applies.
+    /// instance is an error at the `X` line (bare name or `{name}` brace);
+    /// otherwise the substitution applies.
     pub(crate) fn value(&self, token: &str, line: u32) -> Result<f64> {
         // The brace check runs first so an unterminated `{` errors
-        // before any lookup (docs "R3 — brace substitution").
+        // before any lookup.
         let name = match brace_param(token, line)? {
             Some(n) if !n.is_empty() => n,
             _ if is_param_name(token) => token,
@@ -169,9 +169,9 @@ impl<'a> ParamContext<'a> {
         value_with_params(token, self.params, line)
     }
 
-    /// The valueless-formal check for a bare name (R3 expression folding):
+    /// The valueless-formal check for a bare name (expression folding):
     /// a valueless formal of the enclosing instance is an error at the `X`
-    /// line (docs "T1b — errors"); any other name (including "") passes,
+    /// line (see `netlist-subset.md`); any other name (including "") passes,
     /// leaving the lookup to the caller.
     pub(crate) fn check_valueless(&self, name: &str) -> Result<()> {
         if name.is_empty() {
@@ -192,14 +192,15 @@ impl<'a> ParamContext<'a> {
 /// Parse a full netlist into a validated `Circuit`.
 ///
 /// Pipeline (faithful to the C pass1/pass2 split): the `.include`/`.inc`/
-/// `.lib` lines are spliced at the text level first (R4, docs "Includes");
+/// `.lib` lines are spliced at the text level first (see
+/// `netlist-subset.md`);
 /// the logical lines are then split into the top deck and the `.subckt`
-/// definitions (T1b);
+/// definitions;
 /// the top-level `.param` table (last definition wins; expression values
-/// resolved to a fixed point, R6) is built, then the top-level `.options`
-/// lines are applied — both before any value is parsed (T1a error
+/// resolved to a fixed point) is built, then the top-level `.options`
+/// lines are applied — both before any value is parsed (error
 /// precedence). The `X` instances are then expanded
-/// (flattened, T1b) into a plain deck; pass A collects the `.model` lines
+/// (flattened) into a plain deck; pass A collects the `.model` lines
 /// (in flattened-deck order, with their parameter context) and the body
 /// `.options` lines, pass 2a resolves every model and pass 2b the device
 /// lines. A final post-pass checks the controlled sources (`H`/`E`
@@ -208,8 +209,8 @@ pub fn parse(input: &str) -> Result<Circuit> {
     parse_impl(input, &mut Collector::fail_fast())
 }
 
-/// R10 — multi-error collection at the parse level (docs "R10 —
-/// Multi-error collection at the parse level"): like [`parse`], but every
+/// Multi-error collection at the parse level (see
+/// `netlist-subset.md`): like [`parse`], but every
 /// parse error is collected instead of the first one aborting. Recovery
 /// skips the offending logical line/instance and continues; the returned
 /// errors are sorted by deck line (stable; entries without a line sort
@@ -244,24 +245,24 @@ pub(crate) fn parse_collect(input: &str) -> std::result::Result<Circuit, Vec<Err
 /// The parse pipeline (include splice → logical lines → subcircuit
 /// collection → `.param`/`.options` → `X` expansion → passes A/2a/2b →
 /// controlled-source post-pass). `collector` selects fail-fast (the first error
-/// aborts, exactly like `?` did) or collect mode (R10: every error is
+/// aborts, exactly like `?` did) or collect mode (every error is
 /// recorded via [`Collector`] and the offending line/instance is skipped).
 fn parse_impl(input: &str, collector: &mut Collector) -> Result<Circuit> {
     let mut circuit = Circuit::default();
 
-    // R4: the text-level include splice runs before everything else, so an
-    // include error precedes any parse error (docs "Includes").
+    // The text-level include splice runs before everything else, so an
+    // include error precedes any parse error.
     let input = splice_includes(input, collector)?;
 
-    // T1b: the structural subcircuit pass runs first (a subcircuit error
-    // precedes every other error, docs "T1b — errors").
+    // The structural subcircuit pass runs first (a subcircuit error
+    // precedes every other error, see `netlist-subset.md`).
     let lines = logical_lines(&input, collector)?;
     let (top, subs) = collect_subckts(lines, collector)?;
 
-    // T1a/R6: the top-level `.param` lines are collected (deck order,
+    // The top-level `.param` lines are collected (deck order,
     // last definition wins) and resolved to a fixed point, then the
     // top-level `.options` lines are applied (deck order) — before any
-    // value is parsed (T1a error precedence).
+    // value is parsed (error precedence).
     let mut param_entries: Vec<ParamEntry> = Vec::new();
     let mut option_stmts: Vec<Statement> = Vec::new();
     for stmt in &top {
@@ -283,11 +284,11 @@ fn parse_impl(input: &str, collector: &mut Collector) -> Result<Circuit> {
         }
     }
 
-    // T1b: expand the `X` instances (deck order) into the flattened deck.
+    // Expand the `X` instances (deck order) into the flattened deck.
     let global_bjt_models: HashSet<String> = top
         .iter()
         .filter(|stmt| stmt.first.eq_ignore_ascii_case(".model") && stmt.rest.len() >= 2)
-        // Case-insensitive like the `.model` type dispatch (R7).
+        // Case-insensitive like the `.model` type dispatch.
         .filter(|stmt| matches!(stmt.rest[1].to_ascii_lowercase().as_str(), "npn" | "pnp"))
         .map(|stmt| stmt.rest[0].clone())
         .collect();
@@ -359,7 +360,7 @@ fn parse_impl(input: &str, collector: &mut Collector) -> Result<Circuit> {
     }
 
     // The body `.options` lines (global `.param` substitution; accepted
-    // edge, docs "T1b — subcircuits").
+    // edge, see `netlist-subset.md`).
     for stmt in &body_option_stmts {
         if let Err(e) = options::apply_opts(&stmt.rest, &mut circuit.options, stmt.line, &params) {
             match collector.handle(e) {
@@ -396,7 +397,8 @@ fn parse_impl(input: &str, collector: &mut Collector) -> Result<Circuit> {
     // Pass 2b: resolve the device lines (duplicate names over the whole
     // flattened deck; line numbers kept for the controlled-source
     // post-pass). In collect mode a failed device line is skipped — its
-    // name stays reserved in `seen` (documented edge, docs R10).
+    // name stays reserved in `seen` (documented edge, see
+    // `netlist-subset.md`).
     let mut seen: HashSet<String> = HashSet::new();
     let mut device_lines: Vec<u32> = Vec::new();
     for fs in &device_stmts {
@@ -410,13 +412,13 @@ fn parse_impl(input: &str, collector: &mut Collector) -> Result<Circuit> {
         }
     }
     circuit.models = models;
-    // R17: the expanded `X` instances (chain + pins), in expansion order.
+    // The expanded `X` instances (chain + pins), in expansion order.
     circuit.instances = deck.instances;
 
-    // Post-pass (T1a): shorted `H`/`E` checks and the `H`/`F`
+    // Post-pass: shorted `H`/`E` checks and the `H`/`F`
     // control-source resolution (forward references are valid).
     resolve_controls(&mut circuit, &device_lines, collector)?;
-    // Post-pass (R11): `K` reference validation (forward references valid).
+    // Post-pass: `K` reference validation (forward references valid).
     resolve_mutual(&circuit, &device_lines, collector)?;
     Ok(circuit)
 }
@@ -531,7 +533,7 @@ fn dot_statement(circuit: &mut Circuit, stmt: &Statement) -> Result<DotKind> {
         ".op" => {
             if !stmt.rest.is_empty() {
                 return Err(Error::at(
-                    "unsupported arguments to '.op' (not yet implemented in stage S1)",
+                    "unsupported arguments to '.op' (not yet implemented)",
                     stmt.line,
                 ));
             }
@@ -542,8 +544,8 @@ fn dot_statement(circuit: &mut Circuit, stmt: &Statement) -> Result<DotKind> {
             circuit.op_line = Some(stmt.line);
             Ok(DotKind::Other)
         }
-        ".options" => Ok(DotKind::Options), // deferred: needs the `.param` table (T1a)
-        ".param" => Ok(DotKind::Param),     // deferred: built after pass 1 (T1a)
+        ".options" => Ok(DotKind::Options), // deferred: needs the `.param` table
+        ".param" => Ok(DotKind::Param),     // deferred: built after pass 1
         ".model" => {
             let Some(name) = stmt.rest.first() else {
                 return Err(Error::at("not a valid model line: '.model'", stmt.line));
@@ -565,7 +567,7 @@ fn rejoin(name: &str, rest: &[String]) -> String {
 
 /// True if `token` starts with the ASCII prefix `prefix`, case-insensitively.
 /// Char-boundary safe: unlike `&token[..prefix.len()]`, tokens whose prefix
-/// region ends inside a multi-byte character (e. g. `1µ`, R12) do not panic.
+/// region ends inside a multi-byte character (e. g. `1µ`) do not panic.
 fn starts_with_prefix_ignore_ascii_case(token: &str, prefix: &str) -> bool {
     let mut token = token.chars().map(|c| c.to_ascii_lowercase());
     prefix
@@ -579,8 +581,8 @@ fn is_multiplier(token: &str) -> bool {
     starts_with_prefix_ignore_ascii_case(token, "m=")
 }
 
-/// The device prefix (case-insensitive) and the name remainder. From T1b
-/// the name part may contain `.` (flattened instance chains, e.g.
+/// The device prefix (case-insensitive) and the name remainder. The name
+/// part may contain `.` (flattened instance chains, e.g.
 /// `R.x1.R1`).
 fn classify(name: &str) -> Option<(DevicePrefix, String)> {
     let mut chars = name.chars();
@@ -646,7 +648,7 @@ struct Tokens<'a> {
     line: u32,
     line_str: String,
     kind: LineKind,
-    /// The value-lookup context (`.param` substitution, T1a; the T1b
+    /// The value-lookup context (`.param` substitution; the
     /// formal context).
     param_ctx: &'a ParamContext<'a>,
 }
@@ -682,7 +684,7 @@ impl<'a> Tokens<'a> {
     }
 
     /// The value of a real parameter: the inline `=value` part, or the
-    /// next token, with `.param` bare-name substitution (T1a). A missing
+    /// next token, with `.param` bare-name substitution. A missing
     /// next token is a malformed line.
     fn real(&mut self, inline: Option<&str>) -> Result<f64> {
         if let Some(v) = inline {
@@ -706,7 +708,7 @@ impl<'a> Tokens<'a> {
 }
 
 /// A flag with an attached value: the value is parsed as a real (units
-/// allowed, `.param` substitution, T1a) and discarded; the flag is set.
+/// allowed, `.param` substitution) and discarded; the flag is set.
 fn flag_value(inline: Option<&str>, param_ctx: &ParamContext, line: u32) -> Result<()> {
     if let Some(v) = inline {
         param_ctx.value(v, line)?;

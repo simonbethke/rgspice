@@ -1,10 +1,10 @@
 //! `rgspice-sim` — the public simulation API.
 //!
-//! Stages S1–S2 expose `simulate(netlist)` and the R10 multi-error
+//! Exposes `simulate(netlist)` and the multi-error
 //! variant `simulate_collect(netlist)` over `rgspice-core`
 //! (`.op` with linear R/C/L/V/I and nonlinear D/Q/J/S devices).
 //! Structured `Waveform`s are returned — never ngspice log
-//! text (see `docs/porting-plan.md`, "Deliverable architecture").
+//! text.
 
 pub use rgspice_core::{simulate, simulate_collect, Error, Result, SimulationResult, Waveform};
 
@@ -23,16 +23,13 @@ mod tests {
     #[test]
     fn facade_reports_errors() {
         let e = simulate("R1 1 0 1k\n").unwrap_err();
-        assert_eq!(
-            e.message,
-            "no analysis specified — stage S1 supports only '.op'"
-        );
+        assert_eq!(e.message, "no analysis specified — only '.op' is supported");
     }
 
     #[test]
     fn facade_collects_errors() {
-        // R10 re-export smoke test: two parse errors are collected (deck
-        // line order) instead of the first one aborting.
+        // Multi-error re-export smoke test: two parse errors are collected
+        // (deck line order) instead of the first one aborting.
         let errs = simulate_collect("R1 1 0 xyz\nR2 2 0\n").unwrap_err();
         assert_eq!(errs.len(), 2);
         assert_eq!(errs[0].message, "invalid value 'xyz'");

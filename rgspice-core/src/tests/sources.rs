@@ -59,7 +59,7 @@ fn ac_only_source_zero_dc() {
 }
 
 #[test]
-fn t1a_vcvs_e_gain() {
+fn vcvs_e_gain() {
     let r = simulate(".op\nV1 1 0 5\nR1 1 2 1k\nR2 2 0 1k\nE1 3 0 2 0 2\nR3 3 0 1k\n").unwrap();
     assert!(close(waveform_value(&r, "v(2)"), 2.5));
     assert!(close(waveform_value(&r, "v(3)"), 5.0));
@@ -69,7 +69,7 @@ fn t1a_vcvs_e_gain() {
 }
 
 #[test]
-fn t1a_vccs_g_gain() {
+fn vccs_g_gain() {
     let r = simulate(".op\nV1 1 0 5\nR1 1 0 1k\nG1 2 0 1 0 2m\nR2 2 0 500\n").unwrap();
     assert!(close(waveform_value(&r, "i(G1)"), 1e-2));
     // The G source absorbs the current (passive sign convention, n+ → n−):
@@ -80,7 +80,7 @@ fn t1a_vccs_g_gain() {
 }
 
 #[test]
-fn t1a_cccs_f_gain() {
+fn cccs_f_gain() {
     let r = simulate(".op\nV1 1 0 5\nR1 1 0 1k\nF1 2 0 V1 2\nR2 2 0 1k\n").unwrap();
     assert!(close(waveform_value(&r, "i(V1)"), -5e-3));
     assert!(close(waveform_value(&r, "i(F1)"), -1e-2));
@@ -90,7 +90,7 @@ fn t1a_cccs_f_gain() {
 }
 
 #[test]
-fn t1a_ccvs_h_gain() {
+fn ccvs_h_gain() {
     let r = simulate(".op\nV1 1 0 5\nR1 1 0 1k\nH1 2 0 V1 2\nR2 2 0 1k\n").unwrap();
     assert!(close(waveform_value(&r, "i(V1)"), -5e-3));
     // v(2) = gain · i(V1).
@@ -100,7 +100,7 @@ fn t1a_ccvs_h_gain() {
 }
 
 #[test]
-fn t1a_forward_ref() {
+fn forward_ref() {
     // The controlling branch source V1 is declared after H1.
     let r = simulate(".op\nH1 2 0 V1 2\nV1 1 0 5\nR1 1 0 1k\nR2 2 0 1k\n").unwrap();
     assert!(close(waveform_value(&r, "i(V1)"), -5e-3));
@@ -110,7 +110,7 @@ fn t1a_forward_ref() {
 }
 
 #[test]
-fn t1a_ccvs_controls_ccvs() {
+fn ccvs_controls_ccvs() {
     let r = simulate(".op\nV1 1 0 5\nR1 1 0 1k\nH1 2 0 V1 2\nR2 2 0 1k\nH2 3 0 H1 3\nR3 3 0 1k\n")
         .unwrap();
     assert!(close(waveform_value(&r, "i(V1)"), -5e-3));
@@ -123,7 +123,7 @@ fn t1a_ccvs_controls_ccvs() {
 }
 
 #[test]
-fn t1a_ctrl_by_inductor_error() {
+fn ctrl_by_inductor_error() {
     // Inductors carry no branch (documented divergence vs C's CKTfndBranch).
     expect_err(
         "V1 1 0 5\nL1 2 3 1\nR1 2 0 1k\nR2 3 0 1k\nF1 4 0 L1 1\nR3 4 0 1k\n.op",
@@ -133,7 +133,7 @@ fn t1a_ctrl_by_inductor_error() {
 }
 
 #[test]
-fn t1a_ctrl_unknown_error() {
+fn ctrl_unknown_error() {
     expect_err(
         "V1 1 0 5\nR1 1 0 1k\nH1 2 0 XX 2\n.op",
         "'H1': unknown controlling source 'XX'",
@@ -142,7 +142,7 @@ fn t1a_ctrl_unknown_error() {
 }
 
 #[test]
-fn t1a_shorted_ccvs_error() {
+fn shorted_ccvs_error() {
     expect_err(
         "V1 1 0 5\nR1 1 0 1k\nH1 2 2 V1 2\n.op",
         "instance 'H1' is a shorted CCVS",
@@ -151,7 +151,7 @@ fn t1a_shorted_ccvs_error() {
 }
 
 #[test]
-fn t1a_shorted_vcvs_error() {
+fn shorted_vcvs_error() {
     expect_err(
         "V1 1 0 5\nR1 1 0 1k\nE1 2 2 1 0 2\n.op",
         "instance 'E1' is a shorted VCVS",
@@ -160,7 +160,7 @@ fn t1a_shorted_vcvs_error() {
 }
 
 #[test]
-fn t1a_missing_gain_error() {
+fn missing_gain_error() {
     expect_err(
         "V1 1 0 5\nR1 1 0 1k\nH1 2 0 V1\n.op",
         "'H1': missing gain",
@@ -169,7 +169,7 @@ fn t1a_missing_gain_error() {
 }
 
 #[test]
-fn t1a_ctrl_extra_param_error() {
+fn ctrl_extra_param_error() {
     expect_err(
         "V1 1 0 5\nR1 1 0 1k\nH1 2 0 V1 2 m=1\n.op",
         "'H1': unknown parameter 'm=1'",
@@ -178,7 +178,7 @@ fn t1a_ctrl_extra_param_error() {
 }
 
 #[test]
-fn t1a_nlin_path_vcvs() {
+fn nonlinear_path_vcvs() {
     let r = simulate(
         ".op\nV1 1 0 5\nR1 1 2 1k\nD1 2 0 DM\nE1 3 0 2 0 2\nR3 3 0 1k\n.model DM d is=1e-14 n=1\n",
     )
@@ -195,7 +195,7 @@ fn t1a_nlin_path_vcvs() {
 }
 
 #[test]
-fn t1a_nlin_path_ccvs() {
+fn nonlinear_path_ccvs() {
     let r = simulate(
         ".op\nV1 1 0 5\nR1 1 2 1k\nD1 2 0 DM\nH1 3 0 V1 2\nR3 3 0 1k\n.model DM d is=1e-14 n=1\n",
     )
@@ -212,7 +212,7 @@ fn t1a_nlin_path_ccvs() {
 }
 
 #[test]
-fn t1a_v_line_stays_independent() {
+fn v_line_stays_independent() {
     // The C `V`-ccvs 4-node form is rejected; CCVS is `H`-only.
     expect_err(
         "V1 1 0 V2 5\n.op",

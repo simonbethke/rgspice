@@ -1,6 +1,6 @@
-//! The `X`-instance expander (T1b): single-pass recursion that replaces
+//! The `X`-instance expander: single-pass recursion that replaces
 //! `X` instances with renamed copies of their subcircuit bodies, with the
-//! R6 two-phase formal resolution and the R10 collect-mode recovery.
+//! two-phase formal resolution and the collect-mode recovery.
 
 use std::collections::{HashMap, HashSet};
 
@@ -12,7 +12,7 @@ use crate::parser::{split_token, Collector, Statement};
 use super::rename::{is_inst_token, rename_device, rename_node};
 use super::{FlatDeck, FlatStatement, FormalContext, SubcktDefinition};
 
-/// The subcircuit expander (T1b): replaces `X` instances with renamed
+/// The subcircuit expander: replaces `X` instances with renamed
 /// copies of their subcircuit bodies, recursively. Single-pass recursion
 /// reproduces the observable result of C's repeated `doit` passes
 /// (`subckt.c:586-784`); the instance chain is the incoming chain plus
@@ -31,13 +31,13 @@ pub(crate) struct Expander<'a> {
     pub(crate) stack: Vec<String>,
     /// The formal contexts of the expanded instances.
     pub(crate) ctxs: Vec<FormalContext>,
-    /// The expanded `X` instances in expansion order (R17 pin currents);
+    /// The expanded `X` instances in expansion order (for pin currents);
     /// a nested instance is pushed by the parent's `emit_body`, so parents
     /// precede children.
     pub(crate) instances: Vec<Instance>,
     /// The flattened statements, in deck order.
     pub(crate) out: Vec<FlatStatement>,
-    /// The active error collector (R10): fail-fast hands the first error
+    /// The active error collector: fail-fast hands the first error
     /// back, collect mode records it and the callers recover per instance.
     pub(crate) collector: &'a mut Collector,
 }
@@ -70,7 +70,7 @@ impl<'a> Expander<'a> {
                     .take(bare_len.saturating_sub(1))
                     .cloned()
                     .collect();
-                // Collect mode (R10): a failed top-level instance is
+                // Collect mode: a failed top-level instance is
                 // recorded and skipped; the rest of the deck still
                 // expands. Fail-fast returns the error unchanged.
                 if let Err(e) = self.expand_x(&stmt, "", &actuals) {
@@ -90,11 +90,11 @@ impl<'a> Expander<'a> {
         })
     }
 
-    /// Expand one `X` instance (T1b, `doit` pass 2): the subname is the
+    /// Expand one `X` instance (`doit` pass 2): the subname is the
     /// last bare token, the `actuals` are the already-renamed port nodes
     /// of the enclosing context, the pairs (from the first `=`/`params:`
     /// token) are the name-based parameter overrides; a pair whose name
-    /// is not a formal is injected into the instance scope instead (R5).
+    /// is not a formal is injected into the instance scope instead.
     fn expand_x(&mut self, stmt: &Statement, chain: &str, actuals: &[String]) -> Result<()> {
         let refdes = stmt.first.as_str();
         let new_chain = if chain.is_empty() {
@@ -116,7 +116,7 @@ impl<'a> Expander<'a> {
             .unwrap_or("");
         // The subcircuit-existence check precedes the pair validation, so an
         // instance of an undefined subcircuit reports the root cause
-        // (docs "T1b — errors", ordering within one `X` line).
+        // (ordering within one `X` line).
         let Some(def) = self.defs.get(subname) else {
             return Err(Error::at(
                 format!("unknown subcircuit '{subname}'"),
@@ -125,7 +125,7 @@ impl<'a> Expander<'a> {
         };
         // The overrides: the pair tokens (a `params:` marker is skipped). A
         // pair whose name is not a formal is injected into the instance
-        // scope instead (R5, docs "T1b — subcircuits"): a valued pair binds
+        // scope instead: a valued pair binds
         // the instance value in the body; a valueless one follows the
         // valueless-formal path (global fallback / `has no value`).
         let mut overrides: Vec<(String, String)> = Vec::new();
@@ -186,9 +186,8 @@ impl<'a> Expander<'a> {
             ));
         }
 
-        // The formal resolution (docs "R6 — `.subckt` formals and `X`
-        // instances"; precedence unchanged: instance override > subcircuit
-        // default > global `.param`).
+        // The formal resolution (precedence unchanged: instance override >
+        // subcircuit default > global `.param`).
         let mut ctx_params: HashMap<String, f64> = self.params.clone();
         let mut unvalued: HashSet<String> = HashSet::new();
 
@@ -245,7 +244,7 @@ impl<'a> Expander<'a> {
         }
         let (resolved, stuck) = resolve_items(&pending, &ctx_params);
         if !stuck.is_empty() {
-            // A cycle wins over value errors (docs "R6 — errors").
+            // A cycle wins over value errors.
             let stuck_items: Vec<(String, String, u32)> =
                 stuck.iter().map(|(i, _)| pending[*i].clone()).collect();
             if let Some(e) = parametric_cycle_error(&stuck_items) {
@@ -266,7 +265,7 @@ impl<'a> Expander<'a> {
             unvalued,
         });
 
-        // R17: record the instance (chain + pins in `.SUBCKT` port order)
+        // Record the instance (chain + pins in `.SUBCKT` port order)
         // before emitting the body, so a nested instance (pushed by this
         // `emit_body`) follows its parent in expansion order.
         self.instances.push(Instance {
@@ -335,7 +334,7 @@ impl<'a> Expander<'a> {
                     .take(bare_len.saturating_sub(1))
                     .map(|t| rename_node(t, chain, port_map))
                     .collect();
-                // Collect mode (R10): a failed nested instance is recorded
+                // Collect mode: a failed nested instance is recorded
                 // and skipped; the rest of the body still emits.
                 if let Err(e) = self.expand_x(stmt, chain, &actuals) {
                     match self.collector.handle(e) {

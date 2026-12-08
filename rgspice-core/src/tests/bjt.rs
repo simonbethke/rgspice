@@ -5,7 +5,7 @@ use crate::netlist::{ModelDef, NodeRef};
 use crate::simulate;
 
 #[test]
-fn s2_bjt_model_defaults() {
+fn bjt_model_defaults() {
     let circuit = parsed(".model BM npn");
     let m = bjt_model_of(&circuit, "BM");
     assert_eq!(m.type_, 1);
@@ -58,7 +58,7 @@ fn s2_bjt_model_defaults() {
 }
 
 #[test]
-fn s2_bjt_aliases() {
+fn bjt_aliases() {
     let circuit = parsed(
         ".model BM npn va 100 ik 1e-3 c2 1e-9 vb 50 c4 2e-9 pe 0.8 me 0.5 \
          pc 0.7 mc 0.4 csub 1p ps 0.7 ms 0.1 nk 0.5 iss 1e-15 ns 2",
@@ -82,7 +82,7 @@ fn s2_bjt_aliases() {
 }
 
 #[test]
-fn s2_bjt_tlev_must_be_zero() {
+fn bjt_tlev_must_be_zero() {
     // Rounded 0 is accepted (0.4 → 0).
     assert!(matches!(
         parsed(".model BM npn tlev=0 tlevc 0.4").models[0].def,
@@ -90,18 +90,18 @@ fn s2_bjt_tlev_must_be_zero() {
     ));
     expect_parse_err(
         ".model BM npn tlev=0.6",
-        "parameter 'tlev=0.6' must be 0 in stage S2",
+        "parameter 'tlev=0.6' must be 0",
         Some(1),
     );
     expect_parse_err(
         ".model BM npn tlevc 1",
-        "parameter 'tlevc' must be 0 in stage S2",
+        "parameter 'tlevc' must be 0",
         Some(1),
     );
 }
 
 #[test]
-fn s2_bjt_instance() {
+fn bjt_instance() {
     // Substrate absent → Ground; fewer than 4 tokens is invalid.
     assert_eq!(
         bjt_of(&parsed(".model BM npn\nQ1 2 3 0 BM"), "Q1").node_subst,
@@ -143,7 +143,7 @@ fn s2_bjt_instance() {
 }
 
 #[test]
-fn s2_bjt_bias() {
+fn bjt_bias() {
     // Hand-computed: iB ≈ (10 − vbe)/1M, vbe ≈ 0.772, ic ≈ β·ib ≈ 9.1e-4,
     // v(3) = 10 − ic·1k ≈ 9.08.
     let r = simulate(

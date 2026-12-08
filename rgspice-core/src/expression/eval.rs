@@ -16,8 +16,8 @@ pub struct Env<'a> {
     pub voltages: &'a dyn Fn(&str) -> Result<f64, ExpressionError>,
 }
 
-/// Built-in expression parameters (docs `netlist-subset.md` "R6 — built-in
-/// expression parameters"): LTspice-compat defaults that resolve on a scope
+/// Built-in expression parameters (see `netlist-subset.md`):
+/// LTspice-compat defaults that resolve on a scope
 /// miss, case-insensitively. A user `.param`, instance value, or formal
 /// default of the same name wins — callers check the scope map first. Not
 /// applied at plain value positions (stage-1 `value_with_params`).

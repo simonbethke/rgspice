@@ -1,5 +1,5 @@
-//! The structural `.subckt` collection pass (T1b): the depth-matched
-//! `.subckt` … `.ends` blocks, the header/formal parsing and the R10
+//! The structural `.subckt` collection pass: the depth-matched
+//! `.subckt` … `.ends` blocks, the header/formal parsing and the
 //! collect-mode draft recovery.
 
 use std::collections::HashMap;
@@ -10,7 +10,7 @@ use crate::parser::{rejoin, Collector, Statement};
 
 use super::{Formals, SubcktDefinition};
 
-/// Collect the `.subckt` … `.ends` blocks (T1b, structural pass): the
+/// Collect the `.subckt` … `.ends` blocks (structural pass): the
 /// top deck (`.subckt` blocks removed, body `.param` lines stripped into
 /// formals) and the definitions. Depth-matched like C `find_ends`
 /// (`subckt.c:402`). `collector` is the active error collector: in collect mode
@@ -31,7 +31,7 @@ pub(crate) fn collect_subckts(
         body: Vec<Statement>,
         /// Collect-mode recovery marker: the `.subckt` line was malformed
         /// or duplicated; the draft consumes the block until `.ends` but is
-        /// never registered (R10).
+        /// never registered.
         discard: bool,
     }
     let mut top: Vec<Statement> = Vec::new();
@@ -111,8 +111,8 @@ pub(crate) fn collect_subckts(
                 d.body.push(stmt);
             } else if stmt.first.eq_ignore_ascii_case(".param") {
                 // Body `.param` is subcircuit-local: its pairs are formals
-                // with defaults (last definition wins, docs "T1b —
-                // subcircuits"); the line itself is not part of the body.
+                // with defaults (last definition wins); the line itself is
+                // not part of the body.
                 // A malformed line contributes no formals (collect mode).
                 let pairs = match param_pairs(&stmt.rest, stmt.line) {
                     Ok(p) => p,
@@ -164,7 +164,7 @@ fn parse_subckt_line(rest: &[String], line: u32) -> Result<(String, Vec<String>,
     };
     // No character-class validation of `<name>`: C extracts it as a
     // non-whitespace token without checks (`inp_fix_subckt`, `inpcom.c:3762`),
-    // so `6N2P-EV` & co. are valid (docs "T1b — Grammar", R2).
+    // so `6N2P-EV` & co. are valid.
     let mut ports: Vec<String> = Vec::new();
     let mut formals: Formals = Vec::new();
     let mut in_params = false;
@@ -212,8 +212,7 @@ fn parse_subckt_line(rest: &[String], line: u32) -> Result<(String, Vec<String>,
 /// A subcircuit parameter name: any non-empty token. C validates nothing
 /// (`skip_back_non_ws` around `=`, `inpcom.c:3762`); the tokenizer already
 /// guarantees whitespace-free, so only the empty name (a `=5` pair token)
-/// is rejected — a defensive guard for name-based binding (docs "T1b —
-/// Grammar", R2).
+/// is rejected — a defensive guard for name-based binding.
 fn is_subckt_param_name(name: &str) -> bool {
     !name.is_empty()
 }

@@ -1,4 +1,4 @@
-//! R18 — `.op` solver performance bench harness (test-only).
+//! `.op` solver performance bench harness (test-only).
 //!
 //! Two ignored tests drive the harness; both print a wall-clock report and
 //! (for nonlinear circuits) the load/expr/factor time split from the
@@ -32,7 +32,7 @@ use crate::parser;
 /// `nonlinear::solve` once more for the load/expr/factor split, and print the
 /// report. Panics on a parse/solve error (the fixtures are valid).
 fn report(label: &str, input: &str, runs: usize) {
-    // Parse-only time (the R18 evidence expects parse to be negligible).
+    // Parse-only time (the bench evidence expects parse to be negligible).
     let mut parse_best = u128::MAX;
     for _ in 0..3 {
         let t = Instant::now();
@@ -54,8 +54,8 @@ fn report(label: &str, input: &str, runs: usize) {
     let wall_med = walls[walls.len() / 2].0;
     let wall_max = walls[walls.len() - 1].0;
 
-    // Breakdown: one dedicated nonlinear solve. Linear circuits take the S1
-    // direct path (no counters) — reported as such.
+    // Breakdown: one dedicated nonlinear solve. Linear circuits take the
+    // linear direct path (no counters) — reported as such.
     let circuit = parser::parse(input).unwrap();
     let nonlinear = circuit.devices.iter().any(|d| {
         matches!(
@@ -104,11 +104,11 @@ fn report(label: &str, input: &str, runs: usize) {
             pct(b.factor_ns)
         );
     } else {
-        println!("  breakdown: n/a (linear S1 direct path)");
+        println!("  breakdown: n/a (linear direct path)");
     }
 }
 
-/// Synthetic MaxTubes-style tube bench netlist (R18 profiling fixture):
+/// Synthetic MaxTubes-style tube bench netlist (profiling fixture):
 /// `k` instances of a triode subckt (an `E` gain stage + two `G` plate
 /// current sources with `PWR`/`LOG` terms, grid leak), each with a grid
 /// bias and a plate load. Structure mirrors `webspice/Lumex.asc`-class
@@ -116,7 +116,7 @@ fn report(label: &str, input: &str, runs: usize) {
 /// are not golden values.
 pub(crate) fn synth_tubes(k: usize) -> String {
     let mut s = String::with_capacity(k * 200 + 400);
-    s.push_str(".op\n.title synthetic tube bench (R18)\n");
+    s.push_str(".op\n.title synthetic tube bench\n");
     s.push_str(".subckt triode g p k\n");
     s.push_str("Rg g k 1meg\n");
     s.push_str("E1 e 0 VALUE={MU*V(g,k)}\n");
@@ -142,7 +142,7 @@ fn bench_runs() -> usize {
 }
 
 #[test]
-#[ignore = "R18 bench harness — run in release with RGSPICE_BENCH_NETLIST set"]
+#[ignore = "bench harness — run in release with RGSPICE_BENCH_NETLIST set"]
 fn bench_netlist_file() {
     let path = std::env::var("RGSPICE_BENCH_NETLIST")
         .expect("set RGSPICE_BENCH_NETLIST=<netlist file> (the companion fixture slot)");
@@ -152,15 +152,15 @@ fn bench_netlist_file() {
     report(&label, &input, bench_runs());
 }
 
-/// Wall-clock regression assertion for the synthetic tube bench (R18):
+/// Wall-clock regression assertion for the synthetic tube bench:
 /// ignored like the other harness tests — run in release mode, where the
 /// timings are meaningful. Asserts that the best of `runs` simulate walls
 /// stays under a generous budget (default 250 ms for 48 tubes: measured
 /// 17.4 ms on the 2026-12-07 profiling host, so ~14× headroom for slower
 /// machines); override with `RGSPICE_BENCH_BUDGET_MS`. The `.op` results
-/// themselves stay guarded by the exact-value `t3_expr_*`/LU/MNA tests.
+/// themselves stay guarded by the exact-value `expr_source_*`/LU/MNA tests.
 #[test]
-#[ignore = "R18 bench regression — run in release"]
+#[ignore = "bench regression — run in release"]
 fn bench_regression_synth() {
     let k = std::env::var("RGSPICE_BENCH_TUBES")
         .ok()
@@ -189,7 +189,7 @@ fn bench_regression_synth() {
 }
 
 #[test]
-#[ignore = "R18 bench harness — synthetic tube fixture"]
+#[ignore = "bench harness — synthetic tube fixture"]
 fn bench_synth_tubes() {
     let k = std::env::var("RGSPICE_BENCH_TUBES")
         .ok()

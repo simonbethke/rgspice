@@ -79,7 +79,7 @@ fn op_11_negative_source() {
 fn op_19_no_op() {
     expect_err(
         "R1 1 0 1k\n",
-        "no analysis specified — stage S1 supports only '.op'",
+        "no analysis specified — only '.op' is supported",
         None,
     );
 }

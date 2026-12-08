@@ -1,6 +1,6 @@
-//! `.options` parsing and defaults (stage S1). Keys, types and defaults are
-//! normative in `docs/netlist-subset.md` ("S1 — options"), C-verified.
-//! From T1a: a bare defined parameter name as an option value is
+//! `.options` parsing and defaults. Keys, types and defaults are
+//! normative in `docs/netlist-subset.md`, C-verified.
+//! A bare defined parameter name as an option value is
 //! substituted before the option's own numeric grammar validates it.
 
 use std::collections::HashMap;
@@ -8,47 +8,52 @@ use std::collections::HashMap;
 use crate::error::{Error, Result};
 use crate::value::{brace_param, is_param_name};
 
-/// Options accepted in stage S1, with ngspice defaults.
+/// Options accepted by the parser, with ngspice defaults.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Options {
-    /// Temperature (K), default 300.15; stored for S2 models.
+    /// Temperature (K), default 300.15; stored for the nonlinear models.
     pub temp: f64,
     /// Nominal temperature for TC (K), default 300.15; stored.
     pub tnom: f64,
-    /// Relative tolerance, default 1e-3; stored, used by S2 Newton test.
+    /// Relative tolerance, default 1e-3; stored, used by the nonlinear
+    /// Newton test.
     pub reltol: f64,
-    /// Absolute tolerance, default 1e-12; stored, used by S2 Newton test.
+    /// Absolute tolerance, default 1e-12; stored, used by the nonlinear
+    /// Newton test.
     pub abstol: f64,
     /// Node-voltage tolerance, default 1e-6; stored.
     pub vntol: f64,
-    /// Charge tolerance, default 1e-14; stored for S3.
+    /// Charge tolerance, default 1e-14; stored, unused so far.
     pub chgtol: f64,
-    /// Transient tolerance, default 7.0; stored for S3.
+    /// Transient tolerance, default 7.0; stored, unused so far.
     pub trtol: f64,
-    /// Gmin (S), default 1e-12; stored for S2.
+    /// Gmin (S), default 1e-12; stored for the nonlinear solver.
     pub gmin: f64,
-    /// Gshunt (S), default 0; stored for S2.
+    /// Gshunt (S), default 0; stored for the nonlinear solver.
     pub gshunt: f64,
-    /// Gmin steps, default 1; stored for S2.
+    /// Gmin steps, default 1; stored for the nonlinear solver.
     pub gminsteps: i32,
-    /// Gmin stepping factor, default 10; stored for S2.
+    /// Gmin stepping factor, default 10; stored for the nonlinear solver.
     pub gminfactor: f64,
-    /// Newton iteration limit, default 100; used by S2 as `NIiter`
+    /// Newton iteration limit, default 100; used by the nonlinear solver
+    /// as `NIiter`
     /// `maxIter` (plain pass) and as `iterlim` of the final ladder pass.
     pub itl1: i32,
     /// Iteration limit of the ladder `NIiter` calls (`dcTrcvMaxIter`),
-    /// default 100; used by the S2 convergence ladders.
+    /// default 100; used by the nonlinear convergence ladders.
     pub itl2: i32,
     /// Number of source-stepping steps, default 1 (alias key `itl6`);
-    /// used by the S2 source ladders.
+    /// used by the nonlinear source ladders.
     pub srcsteps: i32,
-    /// Go directly to gmin stepping, default off; stored for S2.
+    /// Go directly to gmin stepping, default off; stored for the
+    /// nonlinear solver.
     pub noopiter: bool,
     /// LU singularity threshold (pivot below this is rejected),
-    /// default 1e-13; **used in S1**.
+    /// default 1e-13; **used in the linear path**.
     pub pivtol: f64,
     /// Minimum acceptable pivot ratio (KLU's acceptable-pivoting
-    /// heuristic); stored, unused by S1's full-column-pivoting LU.
+    /// heuristic); stored, unused by the linear path's
+    /// full-column-pivoting LU.
     /// Default 1e-3.
     pub pivrel: f64,
 }
@@ -85,7 +90,7 @@ fn invalid_value(key: &str, raw: &str, line: u32) -> Error {
 }
 
 /// Parse a real option value, rejecting non-finite numbers.
-/// `resolved` is the substituted parameter value (T1a), when the value
+/// `resolved` is the substituted parameter value, when the value
 /// was a defined bare parameter name; it is used verbatim (plain reals,
 /// no unit suffix, as for all option values).
 fn parse_real_key(key: &str, raw: &str, resolved: Option<f64>, line: u32) -> Result<f64> {
@@ -104,7 +109,7 @@ fn parse_real_key(key: &str, raw: &str, resolved: Option<f64>, line: u32) -> Res
     Ok(v)
 }
 
-/// Parse an integer option value. A substituted parameter value (T1a)
+/// Parse an integer option value. A substituted parameter value
 /// must be an exact integer (`fract() == 0`) in `i32` range.
 fn parse_int_key(key: &str, raw: &str, resolved: Option<f64>, line: u32) -> Result<i32> {
     if let Some(v) = resolved {
@@ -120,7 +125,7 @@ fn parse_int_key(key: &str, raw: &str, resolved: Option<f64>, line: u32) -> Resu
 /// Apply one `.options` line (tokens after the keyword) to `opts`.
 ///
 /// Keys are case-insensitive; unknown keys are rejected (mirrors ngspice).
-/// `params` is the `.param` table for bare-name value substitution (T1a).
+/// `params` is the `.param` table for bare-name value substitution.
 pub fn apply_opts(
     tokens: &[String],
     opts: &mut Options,
@@ -142,9 +147,10 @@ pub fn apply_opts(
                 line,
             ));
         }
-        // T1a: a bare defined parameter name as the value is substituted
-        // before the option's own numeric grammar validates it; R3 adds
-        // the `{name}` brace form (unknown names fall through to the
+        // A bare defined parameter name as the value is substituted
+        // before the option's own numeric grammar validates it; the
+        // `{name}` brace form
+        // works the same way (unknown names fall through to the
         // option's own grammar, like bare names).
         let resolved = match brace_param(raw, line)? {
             Some(name) => params.get(name).copied(),

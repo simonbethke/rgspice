@@ -6,10 +6,10 @@ use crate::value::{brace_param, is_param_name, value_with_params};
 
 use super::{rejoin, split_token, Collector, ParamContext, Statement};
 
-/// Parse the `name=value` pairs of a `.param`-grammar line (simple form,
-/// T1a): the pairs separated by whitespace and/or `;` (the detached form
+/// Parse the `name=value` pairs of a `.param`-grammar line (simple form):
+/// the pairs separated by whitespace and/or `;` (the detached form
 /// `name = value` is accepted), as `(name, raw value token)`. The value is
-/// returned un-parsed so the caller picks the substitution context (T1b).
+/// returned un-parsed so the caller picks the substitution context.
 pub(crate) fn param_pairs(rest: &[String], line: u32) -> Result<Vec<(String, String)>> {
     let malformed = || {
         Err(Error::at(
@@ -18,7 +18,7 @@ pub(crate) fn param_pairs(rest: &[String], line: u32) -> Result<Vec<(String, Str
         ))
     };
     // `;` separates pairs (C lexer: `;` is a solo token), so the tokens
-    // are first expanded on `;` (docs "T1a — .param").
+    // are first expanded on `;`.
     let mut tokens: Vec<&str> = Vec::new();
     for t in rest {
         for part in t.split(';') {
@@ -61,13 +61,13 @@ pub(crate) fn param_pairs(rest: &[String], line: u32) -> Result<Vec<(String, Str
     Ok(out)
 }
 
-/// One entry of the top-level `.param` table (R6, docs "R6 — top-level
-/// `.param` table"): a `name=value` pair awaiting resolution — `error` is the
-/// error of its latest resolution attempt (`Some` exactly while the pair is
-/// unresolved) — or a structurally invalid `.param` line, recorded for
-/// finalization instead of aborting the collection.
+/// One entry of the top-level `.param` table: a `name=value` pair awaiting
+/// resolution — `error` is the error of its latest resolution attempt
+/// (`Some` exactly while the pair is unresolved) — or a structurally invalid
+/// `.param` line, recorded for finalization instead of aborting the
+/// collection.
 pub(crate) enum ParamEntry {
-    /// A `name=value` pair; the raw value token is un-parsed (R6).
+    /// A `name=value` pair; the raw value token is un-parsed.
     Pair {
         name: String,
         raw: String,
@@ -78,7 +78,7 @@ pub(crate) enum ParamEntry {
     Bad(Error),
 }
 
-/// Collect one top-level `.param` line into table entries (R6): the pairs
+/// Collect one top-level `.param` line into table entries: the pairs
 /// become `Pair` entries; a structurally invalid line becomes a single
 /// `Bad` entry (the remaining pairs of the line are skipped — the per-line
 /// abort inside `param_pairs` semantics is kept for one line).
@@ -97,13 +97,12 @@ pub(crate) fn param_line_entries(stmt: &Statement) -> Vec<ParamEntry> {
     }
 }
 
-/// Finalize the top-level `.param` table (R6, docs "R6 — top-level
-/// `.param` table"): dedup (last definition wins, kept at the
-/// first-appearance position), then resolve every pair value to a fixed
-/// point (`param_value` against the table grown so far, so declaration
-/// order is irrelevant). Error selection: a parametric cycle among the
-/// stuck pairs wins over value errors; otherwise the first `Bad`/stuck
-/// entry in deck order reports its own error.
+/// Finalize the top-level `.param` table: dedup (last definition wins,
+/// kept at the first-appearance position), then resolve every pair value to
+/// a fixed point (`param_value` against the table grown so far, so
+/// declaration order is irrelevant). Error selection: a parametric cycle
+/// among the stuck pairs wins over value errors; otherwise the first
+/// `Bad`/stuck entry in deck order reports its own error.
 pub(crate) fn finalize_params(
     raw_entries: Vec<ParamEntry>,
     collector: &mut Collector,
@@ -155,7 +154,7 @@ pub(crate) fn finalize_params(
         }
     }
 
-    // A cycle wins over value errors (docs "R6").
+    // A cycle wins over value errors.
     let stuck_items: Vec<(String, String, u32)> = entries
         .iter()
         .filter_map(|e| {
@@ -203,7 +202,7 @@ pub(crate) fn finalize_params(
     Ok(params)
 }
 
-/// Collect mode (R10): report every `Bad`/stuck `.param` entry in deck
+/// Collect mode: report every `Bad`/stuck `.param` entry in deck
 /// order through `collector` (dedup and cap apply).
 fn report_param_errors(entries: &[ParamEntry], collector: &mut Collector) {
     for e in entries {
@@ -221,8 +220,8 @@ fn report_param_errors(entries: &[ParamEntry], collector: &mut Collector) {
     }
 }
 
-/// Resolve one `.param` value token against a scope map (R6, docs "R6 —
-/// value resolution"): the plain S1 grammar first (`value_with_params`:
+/// Resolve one `.param` value token against a scope map: the plain value
+/// grammar first (`value_with_params`:
 /// plain values with unit suffixes, defined bare names, defined `{brace}`
 /// references), then — only when that fails — the expression grammar
 /// (`expression::parse`/`expression::eval`) with a voltage closure that always errors
@@ -254,7 +253,7 @@ pub(crate) fn param_value(raw: &str, scope: &HashMap<String, f64>, line: u32) ->
     expression::eval(&tree, &env).map_err(|e| Error::at(e.msg, line))
 }
 
-/// The parameter names referenced by a raw `.param` value token (R6 cycle
+/// The parameter names referenced by a raw `.param` value token (cycle
 /// detection): the `Node::Param` names of the parsed expression, in
 /// traversal order. A token that does not parse as an expression has no
 /// references (its error is a value error, never a cycle member).
@@ -299,8 +298,8 @@ fn collect_param_refs(n: &expression::Node, out: &mut Vec<String>) {
     }
 }
 
-/// R6 cycle detection over the **stuck** `.param` items (deck order, unique
-/// names; docs "R6 — top-level `.param` table"): the first item whose
+/// Cycle detection over the **stuck** `.param` items (deck order, unique
+/// names): the first item whose
 /// references reach itself starts a cycle; the error names its strongly
 /// connected component — members in alphabetical order, each quoted,
 /// `", "`-joined — reported at the line of the first cycle member in deck
@@ -367,7 +366,7 @@ pub(crate) fn parametric_cycle_error(items: &[(String, String, u32)]) -> Option<
     None
 }
 
-/// R6 fixed-point resolution of `(name, raw, line)` items (unique names,
+/// Fixed-point resolution of `(name, raw, line)` items (unique names,
 /// deck order) against `scope`: repeated passes resolve every item whose
 /// references are all resolved (the lookup table grows with each pass), so
 /// declaration order is irrelevant. Returns the resolved values (item names
@@ -404,12 +403,12 @@ pub(crate) fn resolve_items(
 }
 
 /// Replace parameter references in a parsed expression with constants
-/// (R3 contract: scope-resolved at parse time, so evaluation needs
+/// (contract: scope-resolved at parse time, so evaluation needs
 /// voltages only). The lookup mirrors `ParamContext::value`: a valueless formal of
 /// the enclosing instance errors at the `X` line first; otherwise the
 /// name must exist in the current scope — a miss falls back to the
-/// built-in parameters (`expression::builtin_param`, docs "R6 — built-in
-/// expression parameters") — else `unknown parameter '<p>' in expression`.
+/// built-in parameters (`expression::builtin_param`) — else
+/// `unknown parameter '<p>' in expression`.
 /// Parameter names are matched case-sensitively (the `pi`/`e` constants
 /// were already folded in `expression::parser::Parser::atom`).
 pub(crate) fn fold_expression_params(
@@ -420,7 +419,7 @@ pub(crate) fn fold_expression_params(
     use expression::Node;
     Ok(match tree {
         Node::Param(p) => {
-            // Value-position semantics (docs "R3 — source syntax"): the
+            // Value-position semantics: the
             // valueless-formal check runs first (error at the `X` line);
             // a name that is not a formal at all is the expression's own
             // unknown-parameter error, not the value-position one.

@@ -4,8 +4,8 @@ use super::{devices::*, models::*, params::*, sources::*, subcircuits::*};
 
 use super::*;
 
-/// An empty value-lookup context (T1a/T1b): no `.param` values and no
-/// valueless formals.
+/// An empty value-lookup context: no `.param` values and no valueless
+/// formals.
 fn no_params() -> ParamContext<'static> {
     static P: std::sync::OnceLock<HashMap<String, f64>> = std::sync::OnceLock::new();
     ParamContext {
@@ -15,8 +15,8 @@ fn no_params() -> ParamContext<'static> {
     }
 }
 
-/// Parse one `.param` line (simple form, T1a) into `params` (last
-/// definition wins); only the tests need this convenience wrapper.
+/// Parse one `.param` line (simple form) into `params` (last definition
+/// wins); only the tests need this convenience wrapper.
 fn parse_param_line(rest: &[String], line: u32, params: &mut HashMap<String, f64>) -> Result<()> {
     for (name, raw) in param_pairs(rest, line)? {
         params.insert(name, crate::value::parse_value(&raw, line)?);
@@ -53,7 +53,7 @@ fn classify_prefixes() {
     assert_eq!(classify("e5").unwrap().0, DevicePrefix::Vvcs);
     assert_eq!(classify("G6").unwrap().0, DevicePrefix::Vccs);
     assert_eq!(classify("f7").unwrap().0, DevicePrefix::Cccs);
-    // Flattened (T1b) instance-chain names carry `.` in the tail.
+    // Flattened instance-chain names carry `.` in the tail.
     assert_eq!(
         classify("R.x1.R1").unwrap().0,
         DevicePrefix::Lin(ElementKind::R)
@@ -308,9 +308,9 @@ fn multiplier_token() {
     assert!(is_multiplier("M=3"));
     assert!(!is_multiplier("5m"));
     assert!(!is_multiplier("5"));
-    // R12: multi-byte characters must not panic the prefix check —
-    // `µ` (U+00B5) starts at byte 1, so `token[..2]` is not a char
-    // boundary for "1µ".
+    // Multi-byte characters must not panic the prefix check — `µ`
+    // (U+00B5) starts at byte 1, so `token[..2]` is not a char boundary
+    // for "1µ".
     assert!(!is_multiplier("1µ"));
     assert!(!is_multiplier("µ2"));
     assert!(is_multiplier("m=µ"));
@@ -326,9 +326,9 @@ fn value_expression_token() {
     assert!(!value_expression_start("value"));
     assert!(!value_expression_start("valu"));
     assert!(!value_expression_start("1value={x}"));
-    // R12: `VALUE=µ` still matches the prefix (the expression body
-    // fails later, not the check), and no panic when a multi-byte
-    // character straddles byte 6 (`µ` occupies bytes 5–6 of `valueµx`).
+    // `VALUE=µ` still matches the prefix (the expression body fails
+    // later, not the check), and no panic when a multi-byte character
+    // straddles byte 6 (`µ` occupies bytes 5–6 of `valueµx`).
     assert!(value_expression_start("value=µ"));
     assert!(!value_expression_start("valueµx"));
 }

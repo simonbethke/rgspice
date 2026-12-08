@@ -4,8 +4,8 @@ use crate::error::{Error, Result};
 
 use super::Collector;
 
-/// Splice every `.include` / `.inc` / `.lib` line into the deck text
-/// (R4, docs "Includes"). Text-level pre-pass ahead of `logical_lines`, so
+/// Splice every `.include` / `.inc` / `.lib` line into the deck text.
+/// Text-level pre-pass ahead of `logical_lines`, so
 /// an include error precedes any parse/device/model/subcircuit error. The
 /// include line stays in the combined deck as a one-line placeholder (a
 /// comment line, so it does not interrupt a `+` continuation chain) and the

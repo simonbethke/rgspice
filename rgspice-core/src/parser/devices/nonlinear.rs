@@ -1,5 +1,5 @@
-//! The nonlinear device lines: diode (S2), BJT (S2), JFET (R8) and
-//! voltage-controlled switch (S2), with the instance-parameter loops
+//! The nonlinear device lines: diode, BJT, JFET and
+//! voltage-controlled switch, with the instance-parameter loops
 //! (rules 2–5).
 
 use crate::error::{Error, Result};
@@ -15,10 +15,7 @@ use crate::parser::{
 /// rule 3 the bare name.
 fn inst_rule45(token: &str, bare: &str, rule4: &[&str], line: u32) -> Error {
     if rule4.contains(&bare) {
-        Error::at(
-            format!("parameter '{token}' not supported in stage S2"),
-            line,
-        )
+        Error::at(format!("parameter '{token}' not supported"), line)
     } else {
         Error::at(format!("unknown instance parameter '{bare}'"), line)
     }
@@ -51,7 +48,7 @@ pub(super) fn device_diode(
         None => {
             // Undeclared: C reads it as the (3rd) thermal node.
             return Err(Error::at(
-                "diode thermal (3rd) node not supported in stage S2",
+                "diode thermal (3rd) node not supported",
                 stmt.line,
             ));
         }
@@ -228,7 +225,7 @@ fn bjt_subst_and_model<'a>(
     Ok((node_subst, model_tok, 5, b))
 }
 
-/// Handle one JFET line: `Jn n_d n_g n_s <model> [params…]` (R8).
+/// Handle one JFET line: `Jn n_d n_g n_s <model> [params…]`.
 pub(super) fn device_jfet(
     circuit: &mut Circuit,
     name: &str,
@@ -247,7 +244,7 @@ pub(super) fn device_jfet(
     let node_gate = node(&stmt.rest[1], stmt.line)?;
     let node_source = node(&stmt.rest[2], stmt.line)?;
     let model_tok = &stmt.rest[3];
-    // A missing, undeclared, or wrong-type model is one error (R8, recorded
+    // A missing, undeclared, or wrong-type model is one error (recorded
     // divergence: C auto-creates a default model, `inp2j.c`).
     let Some(m) = models.iter().find(|m| m.name == *model_tok) else {
         return Err(Error::at(format!("unknown model '{model_tok}'"), stmt.line));
