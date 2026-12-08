@@ -82,6 +82,24 @@ is the catalog of expected behavior per device family, plus netlists under
 
 ## Changelog
 
+- 2026-12-08 — Mechanical split of `rgspice-core/src/tests.rs` (~3900 lines,
+  222 tests) into domain modules under `rgspice-core/src/tests/` — the
+  modules follow the circuit-simulators domains, not the historical task
+  prefixes (S/T/R): `common.rs` (shared helpers: `close`, `waveform_value`,
+  `detail`, `expect_err`, `parsed`, `expect_parse_err`, the `*_of` device/
+  model accessors, `nl`, `expect_collect_errs`), `passive.rs` (R/C/L, `K`
+  mutual inductances, `Rser`), `sources.rs` (independent, functional and
+  controlled sources), `diode.rs`/`bjt.rs`/`jfet.rs`/`switch.rs` (per-device
+  parse + solver + error tests), `models.rs` (cross-device `.model` grammar
+  tests), `subcircuit.rs` (`.subckt`/`X`, includes, pin currents),
+  `parameters.rs` (simple `.param`), `expressions.rs` (`.param` expression
+  values, `{param}` substitution, `VALUE={expr}` sources), `linear.rs`
+  (linear `.op` path, MNA singularities), `deck.rs` (deck-level statements,
+  `.options`, error table, multi-error collection) and `values.rs`
+  (numeric/unit tokens). No behavior, public-API, netlist-syntax or output
+  change; shared helpers became `pub(super)`, test names gain a module path
+  (`tests::<domain>::<name>`, substring filters keep working). Full suite
+  green, clippy clean.
 - 2026-12-08 — Mechanical module split of `rgspice-core/src/parser.rs`
   (~4700 lines) into `rgspice-core/src/parser/`: `mod.rs` (entry points
   `parse`/`parse_collect`/`parse_impl`, error `Collector`, `Statement`,
