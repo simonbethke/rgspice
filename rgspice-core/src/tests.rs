@@ -1577,8 +1577,12 @@ fn t1b_basic_subckt() {
     assert!(close(w(&r, "v(1)"), 5.0));
     assert!(close(w(&r, "i(R.x1.R1)"), 5e-3));
     // Flattened: both ports map to 1/0, so no `x1.…` node survives.
+    // R17: the pin currents are appended after the device currents.
     let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
-    assert_eq!(names, vec!["v(1)", "v(0)", "i(V1)", "i(R.x1.R1)"]);
+    assert_eq!(
+        names,
+        vec!["v(1)", "v(0)", "i(V1)", "i(R.x1.R1)", "i(x1:1)", "i(x1:2)"]
+    );
 }
 
 #[test]
@@ -1606,7 +1610,9 @@ fn t1b_subckt_internal_node() {
             "v(x1.m)",
             "i(V1)",
             "i(R.x1.R1)",
-            "i(R.x1.R2)"
+            "i(R.x1.R2)",
+            "i(x1:1)",
+            "i(x1:2)"
         ]
     );
 }
@@ -1644,7 +1650,11 @@ fn t1b_two_instances() {
             "i(R.x1.R1)",
             "i(R.x1.R2)",
             "i(R.x2.R1)",
-            "i(R.x2.R2)"
+            "i(R.x2.R2)",
+            "i(x1:1)",
+            "i(x1:2)",
+            "i(x2:1)",
+            "i(x2:2)"
         ]
     );
 }
@@ -1671,6 +1681,7 @@ fn t1b_nested_subckt() {
     assert!(close(w(&r, "i(R.x9.x1.R1)"), 2.5e-3));
     assert!(close(w(&r, "i(R.x9.R2)"), 2.5e-3));
     let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
+    // R17: parents before children — `x9`, then the inner `x9.x1`.
     assert_eq!(
         names,
         vec![
@@ -1679,7 +1690,11 @@ fn t1b_nested_subckt() {
             "v(x9.m)",
             "i(V1)",
             "i(R.x9.x1.R1)",
-            "i(R.x9.R2)"
+            "i(R.x9.R2)",
+            "i(x9:1)",
+            "i(x9:2)",
+            "i(x9.x1:1)",
+            "i(x9.x1:2)"
         ]
     );
 }
@@ -1699,7 +1714,10 @@ fn t1b_ground_not_renamed() {
     assert!(close(w(&r, "v(1)"), 5.0));
     assert!(close(w(&r, "i(R.x1.R1)"), 5e-3));
     let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
-    assert_eq!(names, vec!["v(1)", "v(0)", "i(V1)", "i(R.x1.R1)"]);
+    assert_eq!(
+        names,
+        vec!["v(1)", "v(0)", "i(V1)", "i(R.x1.R1)", "i(x1:1)"]
+    );
 }
 
 #[test]
@@ -1735,7 +1753,9 @@ fn t1b_model_rename() {
             "v(x1.m)",
             "i(V1)",
             "i(D.x1.D1)",
-            "i(R.x1.R1)"
+            "i(R.x1.R1)",
+            "i(x1:1)",
+            "i(x1:2)"
         ]
     );
 }
@@ -1783,7 +1803,11 @@ fn t1b_model_rename_distinct() {
             "i(D.x1.D1)",
             "i(R.x1.R1)",
             "i(D.x2.D1)",
-            "i(R.x2.R1)"
+            "i(R.x2.R1)",
+            "i(x1:1)",
+            "i(x1:2)",
+            "i(x2:1)",
+            "i(x2:2)"
         ]
     );
 }
@@ -3873,4 +3897,239 @@ fn t16_subckt_multi_k_renamed() {
     assert!(close(w(&r, "i(L.x1.L1)"), 5e-3));
     assert!(close(w(&r, "i(L.x1.L2)"), 0.0));
     assert!(close(w(&r, "i(L.x1.L3)"), 0.0));
+}
+
+// ── R17: subcircuit pin currents (the 5 rows of "R17 — required test cases",
+// docs/netlist-subset.md). All `.op`; values hand-derived (no C toolchain). ──
+
+#[test]
+fn t17_resistive_divider_exact() {
+    // Row 1: 5 V across 1k + 4k = 1 mA. The pin current is the sum of the
+    // internal devices' terminal currents at the pin net (docs R17):
+    // +1 mA into pin 1 (Rp's `a` terminal at net 1), −1 mA out of pin 2
+    // (Rn's `b` terminal at net 0); the two sum to zero.
+    let r = simulate(&nl(&[
+        ".op",
+        "V1 1 0 5",
+        ".subckt div a b",
+        "Rp a m 1k",
+        "Rn m b 4k",
+        ".ends",
+        "x1 1 0 div",
+    ]))
+    .unwrap();
+    assert!(close(w(&r, "v(x1.m)"), 4.0));
+    assert!(close(w(&r, "i(R.x1.Rp)"), 1e-3));
+    assert!(close(w(&r, "i(R.x1.Rn)"), 1e-3));
+    assert!(close(w(&r, "i(x1:1)"), 1e-3));
+    assert!(close(w(&r, "i(x1:2)"), -1e-3));
+    // The pin currents are appended after all v()/i() waveforms.
+    let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "v(1)",
+            "v(0)",
+            "v(x1.m)",
+            "i(V1)",
+            "i(R.x1.Rp)",
+            "i(R.x1.Rn)",
+            "i(x1:1)",
+            "i(x1:2)"
+        ]
+    );
+}
+
+#[test]
+fn t17_pin_kcl_nonlinear() {
+    // Row 2: D/Q/J inside the subckt plus an external diode D2 at its own
+    // pin net 13. Every terminal of the three internal devices (D1, Q1
+    // incl. its grounded substrate, J1) sits on a pin net and the
+    // re-stamped terminal currents sum to zero per device, so the pin
+    // currents of x1 sum to zero (LU-exact). Pin 1's net hosts only D1
+    // internally, exposing the re-stamped diode terminal current: it
+    // equals the reported i(D.x1.D1) = cd within the convergence jitter.
+    let r = simulate(&nl(&[
+        ".op",
+        "V1 1 0 5",
+        "R1 1 2 10k",
+        "Vcc 3 0 10",
+        "Rb 3 10 1M",
+        "Rc 3 9 1k",
+        "Re 11 0 1k",
+        "Vdd 7 0 5",
+        "Rd 7 12 10k",
+        "Vgs 8 0 -2",
+        "V2 14 0 5",
+        "R2 14 13 100k",
+        "D2 13 0 DM2",
+        ".subckt nl a s b c eb g d p",
+        "D1 a s DM",
+        "Q1 c b eb QM",
+        "J1 d g s MODJ",
+        ".ends",
+        "x1 2 0 9 10 11 8 12 13 nl",
+        ".model DM d is=1e-14 n=1",
+        ".model QM npn is=1e-16 bf=100 ne=1",
+        ".model MODJ NJF VTO=-3 BETA=1E-4",
+        ".model DM2 d is=1e-14 n=1",
+    ]))
+    .unwrap();
+    // Sanity: all three nonlinear devices are in their active regions —
+    // D1 clamps net 2 near 0.63 V → ≈ 0.44 mA; Q1 active (vbc < 0) →
+    // ic ≈ (10 − 0.77)/(1M + 101·1k)·100 ≈ 0.84 mA; JFET saturated
+    // (vgst = 1, vds = 4 > 1) → id = beta·vgst² = 1e-4 exactly.
+    let id1 = w(&r, "i(D.x1.D1)");
+    assert!((id1 - 4.4e-4).abs() <= 1e-4, "i(D.x1.D1)={id1}");
+    let iq = w(&r, "i(Q.x1.Q1)");
+    assert!((iq - 8.4e-4).abs() <= 1.5e-4, "i(Q.x1.Q1)={iq}");
+    assert!(close(w(&r, "i(J.x1.J1)"), 1e-4));
+    // Pin-current sum over the 8 pins of x1: zero to LU precision — every
+    // internal device (D1, Q1 incl. its grounded substrate, J1) has all
+    // its terminals on pin nets, and the terminal currents sum to zero
+    // per device.
+    let sum: f64 = (1..=8).map(|p| w(&r, &format!("i(x1:{p})"))).sum();
+    assert!(sum.abs() <= 1e-9, "pin sum={sum}");
+    // Re-stamp check: the only internal device at pin 1's net is D1, so
+    // the pin current is the re-stamped diode terminal current itself —
+    // the reported i(D.x1.D1) = cd, within the last iteration's
+    // convergence jitter (docs R17 table).
+    let pin1 = w(&r, "i(x1:1)");
+    assert!((pin1 - id1).abs() <= 1e-5, "pin1={pin1} id1={id1}");
+    // Pin 8's net carries no internal-device terminal (only the external
+    // R2, D2): the sum is empty, so the pin current is 0.
+    assert!(w(&r, "i(x1:8)").abs() <= 1e-9);
+}
+
+#[test]
+fn t17_nested_chain() {
+    // Row 3: a subckt body instantiating another subckt — the inner
+    // instance's pins report under the nested chain `x9.x1`. 5 V across
+    // R1 + R2 = 2 kΩ → 2.5 mA; each instance's pin currents are its own
+    // internal resistors' terminal currents at the pin nets, summing to
+    // zero (R.x9.x1.R1 is internal to both x9 and x9.x1; its `m`-side
+    // terminal sits on the internal node x9.m, whose KCL cancels it).
+    let r = simulate(&nl(&[
+        ".op",
+        "V1 1 0 5",
+        ".subckt in a b",
+        "R1 a b 1k",
+        ".ends",
+        ".subckt out a b",
+        "x1 a m in",
+        "R2 m b 1k",
+        ".ends",
+        "x9 1 0 out",
+    ]))
+    .unwrap();
+    assert!(close(w(&r, "i(x9:1)"), 2.5e-3));
+    assert!(close(w(&r, "i(x9:2)"), -2.5e-3));
+    assert!(close(w(&r, "i(x9.x1:1)"), 2.5e-3));
+    assert!(close(w(&r, "i(x9.x1:2)"), -2.5e-3));
+    let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
+    // Parents before children — `x9`, then the inner `x9.x1`.
+    assert_eq!(
+        names,
+        vec![
+            "v(1)",
+            "v(0)",
+            "v(x9.m)",
+            "i(V1)",
+            "i(R.x9.x1.R1)",
+            "i(R.x9.R2)",
+            "i(x9:1)",
+            "i(x9:2)",
+            "i(x9.x1:1)",
+            "i(x9.x1:2)"
+        ]
+    );
+}
+
+#[test]
+fn t17_dangling_pin_zero() {
+    // Row 4: pin 2 of the subckt sits on net 3, which carries no
+    // internal-device terminal (the body leaves port `b` unconnected):
+    // its current is 0 — the internal-device sum is empty. The other
+    // pins carry the divider current unaffected: 5 V across R1 + R2 + R4
+    // = 3 kΩ → 5/3 mA in at pin 1, out at pin 3.
+    let r = simulate(&nl(&[
+        ".op",
+        "V1 1 0 5",
+        "R1 1 2 1k",
+        "R4 4 0 1k",
+        ".subckt d a b c",
+        "R2 a c 1k",
+        ".ends",
+        "x1 2 3 4 d",
+    ]))
+    .unwrap();
+    assert!(close(w(&r, "v(2)"), 10.0 / 3.0));
+    assert!(close(w(&r, "v(4)"), 5.0 / 3.0));
+    assert!(close(w(&r, "i(x1:1)"), 5.0 / 3e3));
+    assert!(close(w(&r, "i(x1:2)"), 0.0));
+    assert!(close(w(&r, "i(x1:3)"), -5.0 / 3e3));
+}
+
+#[test]
+fn t17_existing_waveforms_unchanged() {
+    // Row 5: the v()/i() waveforms of a deck with subcircuits are exactly
+    // the hand-computed ones (names, values, order) — the same the deck
+    // produces without any R17 consumption; the pin currents are only
+    // appended after them. Two instances on independent rails (no shared
+    // pin nets), so both instances' pin sums are zero. The floating V2
+    // needs a DC path to ground: Rg is the island's only ground link, so
+    // it carries 0 and v(6) = 0 — the divider still sees the full 10 V.
+    let r = simulate(&nl(&[
+        ".op",
+        "V1 1 0 5",
+        "V2 5 6 10",
+        "Rg 6 0 1Meg",
+        ".subckt dv a b",
+        "Rp a m 1k",
+        "Rn m b 4k",
+        ".ends",
+        "x1 1 0 dv",
+        "x2 5 6 dv",
+    ]))
+    .unwrap();
+    let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "v(1)",
+            "v(0)",
+            "v(5)",
+            "v(6)",
+            "v(x1.m)",
+            "v(x2.m)",
+            "i(V1)",
+            "i(V2)",
+            "i(Rg)",
+            "i(R.x1.Rp)",
+            "i(R.x1.Rn)",
+            "i(R.x2.Rp)",
+            "i(R.x2.Rn)",
+            "i(x1:1)",
+            "i(x1:2)",
+            "i(x2:1)",
+            "i(x2:2)"
+        ]
+    );
+    // Pre-existing waveforms: hand-computed, unchanged.
+    assert!(close(w(&r, "v(1)"), 5.0));
+    assert!(close(w(&r, "v(5)"), 10.0));
+    assert!(close(w(&r, "v(x1.m)"), 4.0));
+    assert!(close(w(&r, "v(x2.m)"), 8.0));
+    assert!(close(w(&r, "i(V1)"), -1e-3));
+    assert!(close(w(&r, "i(V2)"), -2e-3));
+    assert!(close(w(&r, "i(Rg)"), 0.0));
+    assert!(close(w(&r, "i(R.x1.Rp)"), 1e-3));
+    assert!(close(w(&r, "i(R.x1.Rn)"), 1e-3));
+    assert!(close(w(&r, "i(R.x2.Rp)"), 2e-3));
+    assert!(close(w(&r, "i(R.x2.Rn)"), 2e-3));
+    // Appended pin currents, each instance summing to zero.
+    assert!(close(w(&r, "i(x1:1)"), 1e-3));
+    assert!(close(w(&r, "i(x1:2)"), -1e-3));
+    assert!(close(w(&r, "i(x2:1)"), 2e-3));
+    assert!(close(w(&r, "i(x2:2)"), -2e-3));
 }

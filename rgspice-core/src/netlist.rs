@@ -787,6 +787,19 @@ pub struct Model {
     pub def: ModelDef,
 }
 
+/// One expanded `X` instance (R17, docs "R17 — Subcircuit pin currents"):
+/// recorded during subcircuit expansion for the `.op` pin-current report.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Instance {
+    /// The instance chain: the refdes as written (case preserved), with
+    /// `.` between the refdes of nested instances (e.g. `x1`, `x9.x1`).
+    pub chain: String,
+    /// The pins in `.SUBCKT` port order, as `(formal port, actual net)`
+    /// pairs; the actual is the net token as written on the `X` line
+    /// (nested instances: after the enclosing renaming).
+    pub pins: Vec<(String, String)>,
+}
+
 /// A fully parsed and validated netlist (stages S1–S2, T1a).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Circuit {
@@ -804,4 +817,7 @@ pub struct Circuit {
     pub has_op: bool,
     /// The 1-based line number of `.op`, when present.
     pub op_line: Option<u32>,
+    /// The expanded `X` instances in expansion order (a nested instance
+    /// follows its parent); R17 pin currents.
+    pub instances: Vec<Instance>,
 }

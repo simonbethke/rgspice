@@ -874,9 +874,33 @@ names known; an unknown name in the list errors naming that inductor; the
 2-name form is unchanged; `k` out of range still errors; too few tokens
 (`K1 L1 0.99`) still errors.
 
-## R17 — Subcircuit pin currents in `.op` results (`Ix(<subckt>:<pin>)`)
+## R17 — Subcircuit pin currents in `.op` results (`i(<chain>:<port>)`)
 
-**Status:** open
+**Status:** done (2026-12-08) — implemented as planned below; contract
+in `netlist-subset.md` § "R17" + `spec.md`, tests `t17_*` (5). The
+shared-pin-net question (the KCL-complement formula attributed the full
+external net current to each of ≥ 2 instances on a shared net) was
+decided the same day: **switch to the exact internal-device-sum
+formula** (`i` = Σ over the instance's own internal devices at the pin
+net, true in all cases, identical values wherever each net has at most
+one instance); docs and code updated. Also fixed en passant: `J` lines
+inside subckt bodies were never renamed by the expander
+(`rename_device` lacked the `'j'` case).
+
+**Decisions (2026-12-08, user):** naming `i(<chain>:<port>)` where
+`<chain>` is the instance refdes as written (`.` between nested refdes)
+and `<port>` is the **1-based port number** (position in the `.SUBCKT`
+node list, LTspice-style `Ix(U1:1)` — not the formal port name). Sign
+convention: current flowing **into** the subcircuit through the pin; the
+pin currents of one instance sum to 0 (KCL) for `gshunt = 0`. ngspice has
+no native feature (grep-verified) → LTspice-compatible extension, rgspice
+defines the semantics. Contract written in `netlist-subset.md` § "R17"
+and `spec.md` § "Output"/"Sign conventions" **before** code (docs-first).
+Implementation plan: `Circuit.instances` (refdes + pin→external-net map,
+recorded in `expand_x`), `NlinSolution` terminal-current fields (re-stamp
+for `D`/`Q`/`J` with `rs≠0`), pin-current waveforms appended in `op.rs`.
+Hierarchical (unexpanded) subckts are out of scope — only flattened `X`
+instances report pin currents.
 
 **Motivation:** webspice renders the LTspice-style operating-point
 report in its simulation dialog (one line per waveform,
@@ -938,6 +962,55 @@ copy. Final breakdown: ~93 % LU factor, ~3 % expr, ~4 % load — the next
 lever at this point is a sparse/bandwidth-aware solve (open question
 below), not per-iteration cost.
 
+**Scaling measurement (2026-12-08, synthetic tube bench, release,
+4 linear solves per run — input for the sparse-vs-dense question):**
+
+| tubes | matrix n | wall min | factor share |
+| --- | --- | --- | --- |
+| 12 | 84 | 0.9 ms | 74 % |
+| 48 | 336 | 14.5 ms | 93 % |
+| 128 | 896 | 219 ms | 97 % |
+| 256 | 1792 | 1979 ms | 99 % |
+
+The growth is cubic-dominated (n ×2 ≈ wall ×9 from 128→256): the dense
+O(n³) factorization is the ceiling, and at n ≥ ~900 it is effectively
+the whole run.
+
+**Reordering/sparse investigation (2026-12-08, analysis only — no code
+change):**
+
+1. **Reordering alone does not help the current solver.** `lu::factor`
+   uses full max-in-column pivoting (`rgspice-core/src/lu.rs`): any row
+   may pivot in any column, so elimination fills the entire lower
+   triangle regardless of the original bandwidth. A bandwidth-reducing
+   node reordering (RCM/GPS) only pays off combined with band-limited
+   elimination (LAPACK `gbsv`-style) or sparse elimination — both change
+   the numerical trajectory, so `.op` results would no longer be
+   bit-identical (the R18 decisions' bit-identity guard would relax to
+   "same converged solution within tolerance" — a decision, per
+   `AGENTS.md`).
+2. **KLU is the C-faithful sparse path.** ngspice itself solves with KLU
+   and a fill-reducing ordering, and rgspice's refactor-along-stored-
+   permutation protocol already mirrors KLU's reuse. Cost becomes
+   O(nnz + fill) instead of O(n³) — the right lever for the cubic wall.
+   Cost: a new dependency (KLU bindings / SuiteSparse — ask required per
+   `AGENTS.md` "Dependencies") plus re-verification of the solver
+   contract (exact-zero pivot rule, singularity semantics, refactor
+   reuse).
+3. **Size context.** At the sizes relevant today (Lumex ~100+ nodes;
+   synthetic 48-tube n = 336 → 14.5 ms) dense is already far below the
+   "< 1 s" target. The cubic wall only bites at n ≳ 900 (219 ms) and
+   n = 1792 (~2 s). The decision therefore hinges on (a) a re-measure of
+   the **real** Lumex netlist via `RGSPICE_BENCH_NETLIST` (companion
+   fixture — not re-run since the optimizations) and (b) the future
+   `.tran` goal (solve per time step, larger circuits).
+
+**Recommendation:** keep dense for now; first re-measure the real Lumex
+netlist (companion side, no rgspice change). If that or `.tran` shows
+the target unreachable, adopt KLU + fill-reducing ordering (C-faithful)
+rather than a hand-rolled band-limited LU. Reordering-then-dense is
+pointless with full pivoting (finding 1).
+
 **Bench harness:** `rgspice-core/src/bench.rs` — ignored tests run via
 `cargo test -p rgspice-core --release -- --ignored --nocapture bench_`.
 `bench_netlist_file` reads `$RGSPICE_BENCH_NETLIST` (fixture protocol
@@ -946,6 +1019,13 @@ MaxTubes-style circuit (`$RGSPICE_BENCH_TUBES`, default 48 instances)
 and reports parse wall time, simulate wall min/med/max
 (`$RGSPICE_BENCH_RUNS`, default 5), matrix size, solve count, and the
 `#[cfg(test)]`-only `BenchCounters` breakdown (load/expr/factor).
+`bench_regression_synth` (added 2026-12-08) asserts the synthetic
+48-tube wall min stays under a generous budget — default 250 ms
+(measured 17.4 ms on the profiling host, ~14× headroom), override
+`$RGSPICE_BENCH_BUDGET_MS`. Wall-clock assertions are release-only by
+design (the harness tests are `#[ignore]`d; debug timings are not
+meaningful). Numerical identity of `.op` results stays guarded by the
+existing exact-value tests (`t3_expr_*`, LU/MNA), not by the bench.
 
 **Motivation:** the companion project's `.op` goal is a stepping stone to
 `.tran`; transient analysis runs a Newton solve per time step, so the
@@ -998,16 +1078,18 @@ ladder passes.
 4. Target: `.op` of the Lumex-class circuit well under 1 s native, so a
    `.tran` with hundreds of time steps stays interactive.
 
-**Open questions (updated 2026-12-07):** convergence defaults stay
+**Open questions (updated 2026-12-08):** convergence defaults stay
 C-faithful (user decision — faster per-iteration cost only). Whether a
-KLU-class sparse solver is in scope remains open: after the per-iteration
-optimizations, LU factorization is ~93 % of the synthetic-circuit solve,
-so reordering + dense refactor is the remaining dense-path ceiling.
+KLU-class sparse solver is in scope remains open — see the
+"Reordering/sparse investigation" findings above (reordering alone does
+not help full-pivoting dense LU; recommendation: re-measure the real
+Lumex netlist first, then KLU if needed).
 
-**Tests (draft):** benchmark harness (netlist + wall-clock assertion
-with generous bound) so regressions are visible; existing `.op` results
-must stay numerically identical (same converged solution) for the
-Lumex-class netlist.
+**Tests:** benchmark harness implemented (see "Bench harness" above):
+wall-clock regression assertion `bench_regression_synth` (generous
+bound, release-only) so regressions are visible; existing `.op` results
+stay numerically identical via the exact-value `t3_expr_*`/LU/MNA
+tests (the bench prints, it does not assert values).
 
 ## Suggested ordering
 
@@ -1030,8 +1112,9 @@ Lumex-class netlist.
 9. R3 (largest; contract in `netlist-subset.md` first, then implementation;
    gate for the tube goal).
 10. R6 (gate for webspice hierarchical block symbols; builds on R3/R5).
-11. R17 (subcircuit pin currents in `.op` results — report
+11. ~~R17 (subcircuit pin currents in `.op` results — report
     fidelity for the webspice operating-point report; independent,
-    no gate on R3/R6).
+    no gate on R3/R6).~~ — done 2026-12-08 (open question on shared
+    pin nets: see the R17 entry).
 12. R18 (`.op` solver performance — profile first; gate for the future
     `.tran` goal in the companion project).

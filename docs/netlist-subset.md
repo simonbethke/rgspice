@@ -252,6 +252,9 @@ Worked example (locks the convention; this is test `source_load` in the
 test table below): `V1 1 0 5`, `R1 1 0 1k` ⇒ `v(1)=5`, `i(R1)=+5e-3`,
 `i(V1)=−5e-3`.
 
+Subcircuit pin currents use a different name form, `i(<chain>:<port>)`,
+and are **not** device currents — see R17, "Subcircuit pin currents".
+
 ## S1 — options
 
 Accepted `.options` keys (keyword table C-verified in `cktsopt.c:256-324`,
@@ -319,6 +322,9 @@ warnings:  Vec<String>      // S1: always empty
   first-appearance order (including the reference, reported as `v(0)` = 0.0).
 - `i(<name>)` for **every** device, in netlist order (name as written;
   `i(Cn)` = 0.0 in `.op`).
+- When the deck expands `X` subcircuit instances, one `i(<chain>:<port>)`
+  pin-current waveform per subcircuit pin is **appended** after the
+  device currents (R17 — "Subcircuit pin currents").
 - Two-node forms like `v(n1,n2)` are not emitted; consumers compute differences.
 - `points` for `.op` is `[0.0]`; later analyses fill in real time/frequency
   axes.
@@ -2771,3 +2777,157 @@ the R11 invariant: identical results with and without the multi-K line.
 | 7 | `t16_too_few_tokens` | base + `K1 L1 0.99` + `.op` | `not a valid device line: 'K1 L1 0.99'` |
 | 8 | `t16_k_param_substitution` | `.param kc=0.5` + `K1 L1 L2 L3 {kc}` + `.op` | `Ok` |
 | 9 | `t16_subckt_multi_k_renamed` | subckt body with `L1`/`L2`/`L3` + `K1 L1 L2 L3 0.9`, instantiated + `.op` | `Ok` (all refs bind after renaming) |
+
+## R17 — Subcircuit pin currents (`i(<chain>:<port>)`)
+
+**Decision (2026-12-08):** every expanded `X` instance reports one
+current waveform per subcircuit pin, **appended** to the `.op` result
+after the device currents. This is an LTspice-compatible extension:
+ngspice has **no** native subckt-pin-current feature (grep-verified
+against the C reference), so rgspice defines the semantics here — the C
+code is not the ground truth for this one feature; the sign convention
+follows the LTspice reference report (`Ix(U1:1) … subckt_current`).
+**Follow-up decision (2026-12-08, user):** the pin current is the sum
+over the instance's **own internal devices** at the pin net (exact in
+all cases, LTspice semantics), replacing the initial external-KCL-
+complement formulation, which over-attributed shared pin nets (see the
+"Definition" below).
+
+### Naming
+
+`i(<chain>:<port>)`:
+
+- `<chain>` is the instance refdes **as written** (case preserved), with
+  `.` between the refdes of nested instances — e.g. `x1`, or `x9.x1` for
+  the inner `x1` of instance `x9`. This is the same chain the flattened
+  device/node renaming uses (`R.x9.x1.R1`, node `x9.m`).
+- `<port>` is the **1-based port number**: the position of the pin in
+  the `.SUBCKT` node list (`.SUBCKT` port order), **not** the formal
+  port name (user decision; mirrors LTspice `Ix(U1:1)`).
+
+Example: `.subckt div a k b` … `.ends` with `x1 1 mid 0 div` yields
+`i(x1:1)` (port `a`, net `1`), `i(x1:2)` (port `k`, net `mid`),
+`i(x1:3)` (port `b`, net `0`).
+
+### Sign convention
+
+`i(<chain>:<port>)` is positive when current flows **into** the
+subcircuit through that pin (from the external net into the subcircuit
+interior). Consequence (KCL — a subcircuit neither creates nor destroys
+charge): the pin currents of one instance **sum to zero**, exactly,
+whenever the subcircuit connects to the outside only through its pins —
+i.e. no body device is tied to `0`/`gnd` unless a pin is at `0` (and
+none taps a chain-internal node; see caveats). `.options gshunt` does
+not affect the sum (the gshunt conductances are not device terminals).
+
+### Definition (internal-device sum at the pin net)
+
+Let `n` be the external net on the `X` line at the pin's position, and
+let the *internal devices* of instance `<chain>` be every device whose
+flattened name **matches** the internal-device form
+`<typechar>.<chain>.<local>` — the name's second character is `.`, the
+segment right after it equals `<chain>`, and it is followed by another
+`.`. A device inside an instance is always renamed to exactly that form
+(`inst_rename`, docs "R6"), with `<local>` itself allowed to contain `.`
+(nested instances: `R.x1.x2.R2` is internal to both `x1` and `x1.x2`),
+and a refdes segment can never contain `.`, so the test is exact; the
+trailing `.` boundary keeps instance `x1` from capturing `R.x10.R2`. A
+top-level device literally named `<typechar>.<chain>.<local>` (only
+reachable via a quoted refdes) would be misclassified as internal —
+pathological, not supported. Then
+
+```text
+i(<chain>:<port>) = Σ { I_into_D(n) : D internal to <chain>, a terminal of D at n }
+```
+
+where `I_into_D(n)` is the current flowing from node `n` **into** device
+`D`: every internal device terminal at `n` draws its current from that
+net through the pin, so the sum is the true current the net delivers
+into the subcircuit interior at this pin. This is exact in **all**
+cases — in particular when several instances share a pin net (each
+instance sums only its own devices). When every pin net belongs to at
+most one instance, KCL at `n` makes the sum equal the complement of the
+external devices at `n` (the initial formulation) — identical values.
+Devices whose control/sense terminals sit at `n` contribute `0` (table
+below).
+
+### Terminal currents per device
+
+`I_into_D(n)` follows each device's model; for a two-terminal device the
+two terminal currents are negatives of each other. `i` below is the
+reported `i(<name>)` of that device (defined per stage in the sections
+above):
+
+| Device (`terminals()` order) | `I_into` per terminal |
+| --- | --- |
+| `R` (a, b) | `(v(a)−v(b))/R`, `(v(b)−v(a))/R` |
+| `C` (a, b) | `0`, `0` (open in `.op`) |
+| `L`, `V` (a, b) | `+i`, `−i` (branch current, positive a→b) |
+| `I` (a, b) | `−value`, `+value` (the source pushes `value` out of `a`) |
+| `D` (pos, neg) | per the diode model at the converged point (re-stamp); for `rs = 0` this equals `±cd` within the convergence tolerance |
+| `Q` (base, col, emit, subst) | per the BJT model at the converged point; `I(col) = i(Q)`; the four sum to 0 |
+| `J` (drain, gate, source) | per the JFET model; `I(drain) = i(J)`; the three sum to 0 |
+| `S` (pos, neg, cp, cn) | `+g·(v(pos)−v(neg))`, `−g·(v(pos)−v(neg))`, `0`, `0` |
+| `Cvcs` (pos, neg) | `+i`, `−i` (branch current) |
+| `Vvcs` (pos, neg, cp, cn) | `+i`, `−i`, `0`, `0` (branch current) |
+| `Vccs` (pos, neg, cp, cn) | `+gain·(v(cp)−v(cn))`, `−gain·(v(cp)−v(cn))`, `0`, `0` |
+| `Cccs` (pos, neg) | `+gain·i(cbr)`, `−gain·i(cbr)` |
+| `Expr` `E` (pos, neg) | `+i`, `−i` (branch current) |
+| `Expr` `G` (pos, neg) | `+i0`, `−i0` (the stamped output current, not the reported expr value) |
+| `K` | no terminals — never contributes |
+
+The nonlinear terminal currents (`D` with `rs ≠ 0`, `Q`, `J`) are read
+from the converged device state (a re-stamp of the final iteration);
+they reproduce the reported `i(<name>)` for the diode/collector/drain
+terminal and satisfy KCL exactly. Control/sense terminals draw no
+current.
+
+A terminal whose node is the reference `0` has no MNA row to read its
+current from; its `I_into` is the KCL complement: the negative sum of
+the device's other terminal currents. A device with **several** grounded
+terminals (e.g. a BJT with emitter and substrate both at `0`) splits the
+complement evenly between them. The split never affects any pin current:
+the pin current at `0` sums the per-device grounded terminal values, and
+the split only redistributes within one device's terminals, whose sum it
+leaves unchanged.
+
+### Waveform ordering
+
+The pin-current waveforms are appended **after** all `v(<node>)` and
+`i(<name>)` waveforms, in instance expansion order (deck order; a nested
+instance follows its parent), each instance's pins in `.SUBCKT` port
+order. Existing waveform names, values and order are unchanged.
+
+### Caveats
+
+- Two pins of one instance tied to the same external net (e.g.
+  `.subckt x a a b`) share a node; each then reports the **full** sum
+  of the internal devices at that net, so their individual currents are
+  not separately meaningful.
+- The JFET iteration limiter (`dev_fetlim`) is not counted in the
+  nonconvergence counter and only fires for iterate changes of ~1 V or
+  more (pathological). If it ever fires in the final iteration, the
+  re-stamped JFET terminal currents may differ slightly from the
+  converged solution. Diode/BJT re-stamps are exact at convergence.
+- A top-level device tapping a chain-internal node (written with the
+  full `<chain>.<node>` name) draws current from the subcircuit
+  interior without going through a pin: the individual pin currents
+  stay exact, but the per-instance pin sum then does not vanish. Such
+  references are pathological and not supported.
+- A body device tied to `0`/`gnd` while no pin is at `0` likewise
+  routes current to the reference without a pin — the pin sum does not
+  vanish (the individual pin currents stay exact).
+- A pin whose net carries no internal-device terminal (e.g. an
+  unconnected formal port) carries `0` — the sum is empty.
+
+### R17 — required test cases
+
+All in `rgspice-core` (`t17_*`), `.op` analyses.
+
+| # | test | netlist (abridged) | expected |
+| --- | --- | --- | --- |
+| 1 | `t17_resistive_divider_exact` | `.subckt div a b` + `Rp a m 1k` + `Rn m b 4k` + `.ends`; `x1 1 0 div`; `V1 1 0 5` | `i(x1:1) = +1e-3`, `i(x1:2) = −1e-3` (exact); sum 0; ground pin at port 2 |
+| 2 | `t17_pin_kcl_nonlinear` | subckt body with `D`/`Q`/`J` + a bias network; instantiated + `.op` | pin-current sum per instance = 0 (within tolerance); diode terminal current = `cd` |
+| 3 | `t17_nested_chain` | `.subckt` body instantiating another `.subckt`; outer instance + `.op` | `i(x9.x1:1)` present and finite; nested pin sums to 0 |
+| 4 | `t17_dangling_pin_zero` | a subckt pin whose net carries no internal-device terminal (unconnected formal) | that pin's current = 0; other pins unaffected |
+| 5 | `t17_existing_waveforms_unchanged` | deck with a subckt + `.op`, compared against the same deck without R17 consumption | the `v(...)`/`i(<name>)` waveforms are identical (names, values, order); pin currents only appended |

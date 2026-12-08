@@ -152,6 +152,42 @@ fn bench_netlist_file() {
     report(&label, &input, bench_runs());
 }
 
+/// Wall-clock regression assertion for the synthetic tube bench (R18):
+/// ignored like the other harness tests — run in release mode, where the
+/// timings are meaningful. Asserts that the best of `runs` simulate walls
+/// stays under a generous budget (default 250 ms for 48 tubes: measured
+/// 17.4 ms on the 2026-12-07 profiling host, so ~14× headroom for slower
+/// machines); override with `RGSPICE_BENCH_BUDGET_MS`. The `.op` results
+/// themselves stay guarded by the exact-value `t3_expr_*`/LU/MNA tests.
+#[test]
+#[ignore = "R18 bench regression — run in release"]
+fn bench_regression_synth() {
+    let k = std::env::var("RGSPICE_BENCH_TUBES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(48);
+    let budget_ms: f64 = std::env::var("RGSPICE_BENCH_BUDGET_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(250.0);
+    let input = synth_tubes(k);
+    let runs = bench_runs();
+    let mut best = u128::MAX;
+    for _ in 0..runs {
+        let t = Instant::now();
+        crate::simulate(&input).unwrap_or_else(|e| panic!("simulate failed: {}", e.message));
+        best = best.min(t.elapsed().as_nanos());
+    }
+    let best_ms = best as f64 / 1e6;
+    assert!(
+        best_ms <= budget_ms,
+        "synthetic tube .op regression: best of {runs} runs {best_ms:.1} ms exceeds the budget {budget_ms:.0} ms"
+    );
+    println!(
+        "rgspice .op regression — synthetic {k}-tube: best of {runs} runs {best_ms:.1} ms (budget {budget_ms:.0} ms)"
+    );
+}
+
 #[test]
 #[ignore = "R18 bench harness — synthetic tube fixture"]
 fn bench_synth_tubes() {

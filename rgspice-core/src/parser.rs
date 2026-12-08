@@ -9,7 +9,8 @@ use crate::error::{Error, Result};
 use crate::expr;
 use crate::netlist::{
     Bjt, BjtModel, Cccs, Circuit, Cvcs, Device, Diode, DiodeModel, Element, ElementKind,
-    ExprSource, Jfet, JfetModel, Model, ModelDef, Mutual, NodeRef, Switch, SwitchModel, Vccs, Vvcs,
+    ExprSource, Instance, Jfet, JfetModel, Model, ModelDef, Mutual, NodeRef, Switch, SwitchModel,
+    Vccs, Vvcs,
 };
 use crate::options::{self, Options};
 use crate::value::{brace_param, is_param_name, value_with_params};
@@ -209,6 +210,8 @@ struct FlatStmt {
 struct FlatDeck {
     stmts: Vec<FlatStmt>,
     ctxs: Vec<FormalCtx>,
+    /// The expanded `X` instances in expansion order (R17 pin currents).
+    instances: Vec<Instance>,
 }
 
 /// The formal parameters of a subcircuit: `(name, default)` pairs, where
@@ -345,6 +348,7 @@ fn parse_impl(input: &str, col: &mut Collector) -> Result<Circuit> {
         seen: HashSet::new(),
         stack: Vec::new(),
         ctxs: Vec::new(),
+        instances: Vec::new(),
         out: Vec::new(),
         col: &mut *col,
     }
@@ -454,6 +458,8 @@ fn parse_impl(input: &str, col: &mut Collector) -> Result<Circuit> {
         }
     }
     c.models = models;
+    // R17: the expanded `X` instances (chain + pins), in expansion order.
+    c.instances = deck.instances;
 
     // Post-pass (T1a): shorted `H`/`E` checks and the `H`/`F`
     // control-source resolution (forward references are valid).
@@ -3318,6 +3324,10 @@ struct Expander<'a> {
     stack: Vec<String>,
     /// The formal contexts of the expanded instances.
     ctxs: Vec<FormalCtx>,
+    /// The expanded `X` instances in expansion order (R17 pin currents);
+    /// a nested instance is pushed by the parent's `emit_body`, so parents
+    /// precede children.
+    instances: Vec<Instance>,
     /// The flattened statements, in deck order.
     out: Vec<FlatStmt>,
     /// The active error collector (R10): fail-fast hands the first error
@@ -3369,6 +3379,7 @@ impl<'a> Expander<'a> {
         Ok(FlatDeck {
             stmts: self.out,
             ctxs: self.ctxs,
+            instances: self.instances,
         })
     }
 
@@ -3542,6 +3553,19 @@ impl<'a> Expander<'a> {
             unvalued,
         });
 
+        // R17: record the instance (chain + pins in `.SUBCKT` port order)
+        // before emitting the body, so a nested instance (pushed by this
+        // `emit_body`) follows its parent in expansion order.
+        self.instances.push(Instance {
+            chain: new_chain.clone(),
+            pins: def
+                .ports
+                .iter()
+                .zip(actuals.iter())
+                .map(|(f, a)| (f.clone(), a.clone()))
+                .collect(),
+        });
+
         // Emit the body (the formal port -> actual map for the node
         // rename).
         let port_map: Vec<(String, String)> = def
@@ -3699,6 +3723,19 @@ fn rename_device(
                 rest[1] = rn(&rest[1]);
                 if in_body_models(&rest[2], body_models) {
                     rest[2] = format!("{chain}:{}", rest[2]);
+                }
+            }
+        }
+        'j' => {
+            // JFET: three nodes (drain, gate, source) + the model (C
+            // `translate` default branch via `numnodes`; the body-model
+            // rename is `devmodtranslate`'s `'j'` case, as for `d`).
+            if rest.len() >= 4 {
+                rest[0] = rn(&rest[0]);
+                rest[1] = rn(&rest[1]);
+                rest[2] = rn(&rest[2]);
+                if in_body_models(&rest[3], body_models) {
+                    rest[3] = format!("{chain}:{}", rest[3]);
                 }
             }
         }

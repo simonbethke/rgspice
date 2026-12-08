@@ -339,6 +339,15 @@ T1a controlled sources: `i(Hn)`/`i(En)` are the branch currents, positive
 **negative**); `i(Gn)`/`i(Fn)` are positive `n+` → `n−` and equal the
 controlled current.
 
+Subcircuit pin currents `i(<chain>:<port>)` (R17) are **not** device
+currents: the value is positive when current flows **into** the
+subcircuit through that pin, and is the sum of the terminal currents of
+the instance's **own internal devices** at the pin net — the true
+current that net delivers into the subcircuit, exact even when several
+instances share a net. The pin currents of one instance sum to zero
+when the subcircuit connects to the outside only through its pins — see
+`netlist-subset.md` § "R17".
+
 ## Output
 
 `SimulationResult.waveforms`, in this order:
@@ -348,6 +357,15 @@ controlled current.
 2. `i(<name>)` for **every** device, in netlist order (name as written;
    `i(Cn)` = 0.0 in `.op`; `K` devices are skipped — a mutual inductance
    has no current).
+3. `i(<chain>:<port>)` for **every** pin of every expanded `X`
+   subcircuit instance, **appended** after the device currents, in
+   instance expansion order (a nested instance follows its parent), each
+   instance's pins in `.SUBCKT` port order. `<chain>` is the instance
+   refdes as written (`.` between nested refdes); `<port>` is the
+   1-based port number. The current is positive **into** the subcircuit;
+    the pin currents of one instance sum to 0 when the subcircuit
+    connects to the outside only through its pins.
+   See `netlist-subset.md` § "R17 — Subcircuit pin currents".
 
 For `.op` each waveform's `points` holds exactly **one** sample (the
 operating point; conceptual axis point 0.0). Two-node forms like

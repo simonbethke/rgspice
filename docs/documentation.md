@@ -82,6 +82,49 @@ is the catalog of expected behavior per device family, plus netlists under
 
 ## Changelog
 
+- 2026-12-08 — R17 follow-up (user decision): the subcircuit pin
+  current switches to the exact internal-device-sum formula
+  `i(<chain>:<port>) = Σ { I_into_D(n) : D internal to <chain>,
+  terminal at the pin net n }` (true in all cases, LTspice semantics;
+  identical values wherever each pin net belongs to at most one
+  instance). Fixes the shared-pin-net over-attribution (two grounded
+  instances previously each got the full net current, pin sum ≠ 0).
+  `op.rs` flips the device filter (internal instead of external, no
+  sign flip); docs updated (`netlist-subset.md` § "R17" definition +
+  caveats, `spec.md`, `open-tasks.md`); `t17_*` values unchanged.
+- 2026-12-08 — R17 (subcircuit pin currents, `docs/open-tasks.md` R17):
+  `.op` results now append one `i(<chain>:<port>)` waveform per pin of
+  every expanded `X` instance (1-based port number, positive **into** the
+  subcircuit, after the device currents). Pin current = KCL complement of
+  the external-device terminal currents at the pin net; nonlinear (`D`/
+  `Q`/`J`) terminal currents come from a re-stamp of the converged state
+  (`NlinSolution` terminal vectors, gated on `Circuit.instances` so decks
+  without subckts keep the previous cost). `Circuit.instances` recorded in
+  `expand_x`. Contract in `netlist-subset.md` § "R17" and `spec.md`;
+  tests `t17_*` (5). Known limitation (question pending, see § "R17 —
+  caveats"): when ≥ 2 instances share a pin net, each instance is
+  attributed the full external net current — the per-instance pin sum
+  then does not vanish; single-instance-per-net decks are exact.
+  Bug fix found by the new tests: `J` lines inside a subckt body were
+  never renamed by the expander (`rename_device` lacked the `'j'` case —
+  formal node names became fresh floating nodes, the JFET solved as
+  off); now renamed like `D`/`Q` (C `translate` default branch +
+  `devmodtranslate` `'j'`), incl. body-model references.
+- 2026-12-08 — R18 (`.op` solver performance) second step
+  (`docs/open-tasks.md` R18): (1) wall-clock regression test
+  `bench_regression_synth` in `rgspice-core/src/bench.rs` — ignored like
+  the rest of the harness, release-only; asserts the synthetic 48-tube
+  wall min stays under a generous budget (default 250 ms, measured
+  ~14 ms; override `RGSPICE_BENCH_BUDGET_MS`). Numerical identity stays
+  guarded by the exact-value `t3_expr_*`/LU/MNA tests. (2) Reordering/
+  sparse-solve investigation (analysis, no code change): scaling
+  measurement 12→256 synthetic tubes (n 84→1792) confirms cubic-dominated
+  dense LU (wall 0.9 ms → 1979 ms, factor share 74 % → 99 %); reordering
+  alone cannot help because `factor` uses full pivoting (fill regardless
+  of bandwidth); KLU + fill-reducing ordering is the C-faithful sparse
+  path but needs a dependency decision. Recommendation recorded: keep
+  dense, re-measure the real Lumex netlist via `RGSPICE_BENCH_NETLIST`
+  first. No production-code change.
 - 2026-12-07 — R18 (`.op` solver performance, tube circuits) first step
   (`docs/open-tasks.md` R18): profiling of a synthetic 48-tube
   MaxTubes-style circuit (n = 336, release) showed 92 % of the solve in

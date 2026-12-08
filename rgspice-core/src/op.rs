@@ -74,6 +74,10 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<SimulationResult> {
         jfet_currents,
         switch_currents,
         expr_currents,
+        diode_terminals,
+        bjt_terminals,
+        jfet_terminals,
+        expr_terminals,
         solver_warnings,
     ) = if circuit.devices.iter().any(|d| {
         matches!(
@@ -94,12 +98,29 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<SimulationResult> {
             Some(s.jfet_currents),
             Some(s.switch_currents),
             Some(s.expr_currents),
+            Some(s.diode_terminals),
+            Some(s.bjt_terminals),
+            Some(s.jfet_terminals),
+            Some(s.expr_terminals),
             s.warnings,
         )
     } else {
         let sys = mna::assemble(circuit);
         let x = lu::solve(sys.a, sys.b, circuit.options.pivtol)?;
-        (sys.node_names, x, None, None, None, None, None, Vec::new())
+        (
+            sys.node_names,
+            x,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Vec::new(),
+        )
     };
 
     // All nodes in first-appearance order (over all device terminals),
@@ -269,6 +290,163 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<SimulationResult> {
         });
     }
 
+    // R17: the subcircuit pin currents, appended after the device
+    // currents (docs "R17 — Subcircuit pin currents"): `i(<chain>:<port>)`
+    // per `.SUBCKT` pin (1-based port number), positive into the
+    // subcircuit, from the sum of the instance's own internal devices'
+    // terminal currents at the pin's net (exact in all cases, LTspice
+    // semantics).
+    if !circuit.instances.is_empty() {
+        // The terminal current per device (in `terminals()` order), the
+        // current flowing **into** the device; nonlinear devices read the
+        // solver's re-stamped terminal currents (S2), the rest are closed
+        // forms of the final solution.
+        let mut term_of: Vec<Vec<f64>> = Vec::with_capacity(circuit.devices.len());
+        let mut dio_t = 0usize;
+        let mut bjt_t = 0usize;
+        let mut jf_t = 0usize;
+        let mut sw_t = 0usize;
+        let mut expr_t = 0usize;
+        for (di, d) in circuit.devices.iter().enumerate() {
+            let t = match d {
+                Device::Lin(el) => {
+                    let v = |n: &NodeRef| -> f64 {
+                        match n {
+                            NodeRef::Ground => 0.0,
+                            NodeRef::Named(name) => x[name_idx[name.as_str()]],
+                        }
+                    };
+                    match el.kind {
+                        ElementKind::R => {
+                            let i = (v(&el.node_a) - v(&el.node_b)) / el.value;
+                            vec![i, -i]
+                        }
+                        ElementKind::C => vec![0.0, 0.0], // open in `.op`
+                        ElementKind::L | ElementKind::V => {
+                            let i = branch(di);
+                            vec![i, -i]
+                        }
+                        ElementKind::I => vec![-el.value, el.value],
+                    }
+                }
+                Device::Diode(_) => {
+                    let t = diode_terminals
+                        .as_ref()
+                        .and_then(|c| c.get(dio_t))
+                        .copied()
+                        .unwrap_or([0.0; 2]);
+                    dio_t += 1;
+                    t.to_vec()
+                }
+                Device::Bjt(_) => {
+                    let t = bjt_terminals
+                        .as_ref()
+                        .and_then(|c| c.get(bjt_t))
+                        .copied()
+                        .unwrap_or([0.0; 4]);
+                    bjt_t += 1;
+                    t.to_vec()
+                }
+                Device::Jfet(_) => {
+                    let t = jfet_terminals
+                        .as_ref()
+                        .and_then(|c| c.get(jf_t))
+                        .copied()
+                        .unwrap_or([0.0; 3]);
+                    jf_t += 1;
+                    t.to_vec()
+                }
+                Device::Switch(_) => {
+                    // The control terminals are never stamped: 0.
+                    let i = switch_currents
+                        .as_ref()
+                        .and_then(|c| c.get(sw_t))
+                        .copied()
+                        .unwrap_or(0.0);
+                    sw_t += 1;
+                    vec![i, -i, 0.0, 0.0]
+                }
+                Device::Cvcs(_) => {
+                    let i = branch(di);
+                    vec![i, -i]
+                }
+                Device::Vvcs(_) => {
+                    let i = branch(di);
+                    vec![i, -i, 0.0, 0.0]
+                }
+                Device::Vccs(g) => {
+                    let cp = match &g.node_ctrl_pos {
+                        NodeRef::Ground => 0.0,
+                        NodeRef::Named(name) => x[name_idx[name.as_str()]],
+                    };
+                    let cn = match &g.node_ctrl_neg {
+                        NodeRef::Ground => 0.0,
+                        NodeRef::Named(name) => x[name_idx[name.as_str()]],
+                    };
+                    let i = g.gain * (cp - cn);
+                    vec![i, -i, 0.0, 0.0]
+                }
+                Device::Cccs(f) => {
+                    let i = f.gain * branch(f.control_idx);
+                    vec![i, -i]
+                }
+                Device::Expr(_) => {
+                    let t = expr_terminals
+                        .as_ref()
+                        .and_then(|c| c.get(expr_t))
+                        .copied()
+                        .unwrap_or([0.0; 2]);
+                    expr_t += 1;
+                    t.to_vec()
+                }
+                // R11: a `K` line has no terminals.
+                Device::Mutual(_) => Vec::new(),
+            };
+            term_of.push(t);
+        }
+
+        // Net -> (device, terminal) index map, one pass over all device
+        // terminals (ground collected separately). The keys are owned:
+        // `terminals()` clones the node names, so they must outlive the
+        // per-device temporary.
+        let mut by_net: std::collections::HashMap<String, Vec<(usize, usize)>> =
+            std::collections::HashMap::new();
+        let mut by_ground: Vec<(usize, usize)> = Vec::new();
+        for (di, d) in circuit.devices.iter().enumerate() {
+            for (j, n) in d.terminals().iter().enumerate() {
+                match n {
+                    NodeRef::Ground => by_ground.push((di, j)),
+                    NodeRef::Named(s) => by_net.entry(s.clone()).or_default().push((di, j)),
+                }
+            }
+        }
+
+        for inst in &circuit.instances {
+            for (port, (_formal, actual)) in inst.pins.iter().enumerate() {
+                let ground = actual == "0" || actual == "gnd";
+                let list: &[(usize, usize)] = match (ground, by_net.get(actual.as_str())) {
+                    (true, _) => &by_ground,
+                    (false, Some(v)) => v.as_slice(),
+                    (false, None) => &[],
+                };
+                let mut sum = 0.0;
+                for &(di, j) in list {
+                    // Only this instance's own internal devices contribute;
+                    // their terminal currents at the pin's net are exactly
+                    // what the net delivers into the subcircuit (the name
+                    // test is the documented partition, docs R17).
+                    if internal_to(circuit.devices[di].name(), &inst.chain) {
+                        sum += term_of[di][j];
+                    }
+                }
+                waves.push(Waveform {
+                    name: format!("i({}:{})", inst.chain, port + 1),
+                    points: vec![sum],
+                });
+            }
+        }
+    }
+
     let mut warnings = circuit.warnings.clone();
     warnings.extend(solver_warnings);
     Ok(SimulationResult {
@@ -276,6 +454,23 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<SimulationResult> {
         waveforms: waves,
         warnings,
     })
+}
+
+/// R17: whether `name` is a device internal to instance `chain` — the
+/// flattened internal-device name form `<typechar>.<chain>.<local>` (the
+/// `inst_rename` result; `<local>` may itself contain `.` for nested
+/// instances). The trailing `.` boundary keeps instance `x1` from
+/// capturing `R.x10.R2` (docs "R17 — Definition (KCL at the pin node)").
+///
+/// Name-based by contract: a top-level device literally named
+/// `<type>.<chain>.<local>` (reachable only via a quoted refdes) would be
+/// misclassified — pathological, documented in the contract.
+fn internal_to(name: &str, chain: &str) -> bool {
+    let b = name.as_bytes();
+    b.len() >= chain.len() + 3
+        && b[1] == b'.'
+        && name.get(2..2 + chain.len()) == Some(chain)
+        && b[chain.len() + 2] == b'.'
 }
 
 /// True when at least one device references the ground node.

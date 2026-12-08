@@ -829,6 +829,11 @@ struct ExprState {
     /// stamps and `jsum` terms are bit-identical no-ops (matrix entries
     /// start at +0.0 and only ever receive `+=`, so they are never −0.0).
     jacs: Vec<(usize, expr::Node)>,
+    /// R17: the constant part `f(rhs_old) − Σ J_k·rhs_old[k]` of the last
+    /// load's linearization; the stamped `G` output current at the final
+    /// solution is `i0 + Σ J_k(rhs_old)·x[k]` (docs "R17 — Terminal
+    /// currents per device").
+    i0: f64,
 }
 
 /// Evaluate a parsed expression against a solution vector (R3): the
@@ -1239,6 +1244,7 @@ impl NlinCircuit {
                         branch: sys.branch_x[di].map(|b| b + n_prime),
                         expr: ex.expr.clone(),
                         jacs,
+                        i0: 0.0,
                         line: ex.line,
                     });
                 }
@@ -1363,7 +1369,7 @@ impl NlinCircuit {
     ///   g-stamp with `i0 = 0`; row *k* = currents leaving node *k*, so
     ///   the source current `i0` leaves `pos` and enters `neg`).
     fn load_exprs(&mut self, rhs_old: &[f64], a: &mut lu::Dense, b: &mut [f64]) {
-        for x in self.exprs.iter() {
+        for x in self.exprs.iter_mut() {
             let f = match eval_expr(&x.expr, rhs_old, &self.node_names) {
                 Ok(v) => v,
                 Err(e) => {
@@ -1393,6 +1399,9 @@ impl NlinCircuit {
                 }
             }
             let i0 = f - jsum;
+            // R17: keep the constant part of the last load's linearization
+            // for the `G` terminal-current report.
+            x.i0 = i0;
             if x.is_v {
                 if let Some(jr) = x.branch {
                     b[jr] += i0;
@@ -2426,6 +2435,43 @@ fn load_switch(
     st!(s.neg, s.neg, s.g);
 }
 
+/// R17: the terminal currents of one re-stamped device: for every terminal
+/// with a row (external node), the row sum `(a·x)[r] − b[r]` — the current
+/// flowing from that node **into** the device. A grounded terminal (`None`)
+/// has no row; it receives the KCL complement (the negative sum of the
+/// known terminal currents), split evenly between all grounded terminals
+/// (docs "R17 — Subcircuit pin currents"; the split never affects a pin
+/// current, as all grounded terminals sit on the same net).
+fn restamped_terminals(a: &lu::Dense, b: &[f64], x: &[f64], rows: &[Option<usize>]) -> Vec<f64> {
+    let mut out = vec![0.0; rows.len()];
+    let mut known = 0.0;
+    let mut grounded = 0usize;
+    for (slot, r) in out.iter_mut().zip(rows.iter().copied()) {
+        if let Some(i) = r {
+            let v = a
+                .row(i)
+                .iter()
+                .zip(x)
+                .map(|(&av, &xv)| av * xv)
+                .sum::<f64>()
+                - b[i];
+            *slot = v;
+            known += v;
+        } else {
+            grounded += 1;
+        }
+    }
+    if grounded > 0 {
+        let c = -known / grounded as f64;
+        for (slot, r) in out.iter_mut().zip(rows.iter().copied()) {
+            if r.is_none() {
+                *slot = c;
+            }
+        }
+    }
+    out
+}
+
 /// The solved nonlinear `.op` point.
 pub(crate) struct NlinSolution {
     /// External node names (first appearance).
@@ -2446,6 +2492,21 @@ pub(crate) struct NlinSolution {
     /// for an `E` source (positive n+ → n−), the expression value for a
     /// `G` source.
     pub(crate) expr_currents: Vec<f64>,
+    /// R17: per-diode terminal currents `[I(pos), I(neg)]` (current into
+    /// the device), in netlist order; empty when the circuit has no `X`
+    /// instance (the report does not need them).
+    pub(crate) diode_terminals: Vec<[f64; 2]>,
+    /// R17: per-BJT terminal currents `[I(base), I(col), I(emit),
+    /// I(subst)]`, in netlist order; empty without an `X` instance.
+    pub(crate) bjt_terminals: Vec<[f64; 4]>,
+    /// R17: per-JFET terminal currents `[I(drain), I(gate), I(source)]`,
+    /// in netlist order; empty without an `X` instance.
+    pub(crate) jfet_terminals: Vec<[f64; 3]>,
+    /// R17: per-expression-source terminal currents `[I(pos), I(neg)]`
+    /// (an `E` source: the branch current; a `G` source: the stamped
+    /// linearized output), in netlist order; empty without an `X`
+    /// instance.
+    pub(crate) expr_terminals: Vec<[f64; 2]>,
     /// Solve-time warnings (R8: the `fc > 0.95` depletion-cap clamp).
     pub(crate) warnings: Vec<String>,
     /// R18 bench timing breakdown (test builds only).
@@ -2499,6 +2560,89 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<NlinSolution> {
         };
         expr_currents.push(i);
     }
+    // R17: the subcircuit pin-current report needs every nonlinear
+    // device's terminal currents at the converged point. Re-stamp each
+    // device into a fresh zero matrix with the final load's inputs
+    // (phase/rhs_old/gmin/tolerances) and read its terminal row sums. At
+    // convergence `noncon == 0`, so no limiter fired in the last load and
+    // the clone's `state0` equals the recomputed junction voltages — the
+    // re-stamp reproduces the last load's stamps bit-identically
+    // (diode/BJT; the JFET limiter `dev_fetlim` is not counted in
+    // `noncon` and only fires for iterate changes of ~1 V and more,
+    // pathological — docs R17). Gated on `X` instances: decks without
+    // them keep the previous cost (R18 bench).
+    let mut diode_terminals = Vec::with_capacity(nc.diodes.len());
+    let mut bjt_terminals = Vec::with_capacity(nc.bjts.len());
+    let mut jfet_terminals = Vec::with_capacity(nc.jfets.len());
+    let mut expr_terminals = Vec::with_capacity(nc.exprs.len());
+    if !circuit.instances.is_empty() {
+        let phase = nc.phase;
+        let gmin = nc.gmin;
+        let reltol = nc.reltol;
+        let abstol = nc.abstol;
+        let rhs_old = &nc.rhs_old;
+        for d in &nc.diodes {
+            let mut dc = d.clone();
+            let mut a = lu::Dense::zeros(nc.n);
+            let mut b = vec![0.0; nc.n];
+            let mut noncon = 0u32;
+            load_diode(&mut dc, phase, rhs_old, gmin, &mut a, &mut b, &mut noncon);
+            let t = restamped_terminals(&a, &b, x, &[d.pos, d.neg]);
+            diode_terminals.push([t[0], t[1]]);
+        }
+        for q in &nc.bjts {
+            let mut qc = q.clone();
+            let mut a = lu::Dense::zeros(nc.n);
+            let mut b = vec![0.0; nc.n];
+            let mut noncon = 0u32;
+            load_bjt(&mut qc, phase, rhs_old, gmin, &mut a, &mut b, &mut noncon);
+            let t = restamped_terminals(&a, &b, x, &[q.base, q.col, q.emit, q.subst]);
+            bjt_terminals.push([t[0], t[1], t[2], t[3]]);
+        }
+        for q in &nc.jfets {
+            let mut qc = q.clone();
+            let mut a = lu::Dense::zeros(nc.n);
+            let mut b = vec![0.0; nc.n];
+            let mut noncon = 0u32;
+            load_jfet(
+                &mut qc,
+                phase,
+                rhs_old,
+                gmin,
+                reltol,
+                abstol,
+                &mut a,
+                &mut b,
+                &mut noncon,
+            );
+            let t = restamped_terminals(&a, &b, x, &[q.drain, q.gate, q.source]);
+            jfet_terminals.push([t[0], t[1], t[2]]);
+        }
+        for xs in &nc.exprs {
+            let t = if xs.is_v {
+                // E source: the branch current flows into n+ and out of n−.
+                let i = xs.branch.map(|j| x[j]).unwrap_or(0.0);
+                [i, -i]
+            } else {
+                // G source: the stamped linearized output of the last
+                // load — `i0 + Σ J_k(rhs_old)·x[k]` (the Jacobian stays
+                // frozen at rhs_old, exactly as `load_exprs` stamps it).
+                // A grounded terminal has no row to read; it gets the KCL
+                // complement, and with both terminals grounded the device
+                // stamps nothing (docs R17).
+                if xs.pos.is_none() && xs.neg.is_none() {
+                    [0.0, 0.0]
+                } else {
+                    let mut s = xs.i0;
+                    for (k, d) in &xs.jacs {
+                        s += eval_expr(d, rhs_old, &nc.node_names).unwrap_or(0.0) * x[*k];
+                    }
+                    [s, -s]
+                }
+            };
+            expr_terminals.push(t);
+        }
+    }
     // R8: the `fc` clamp warning, computed once per model from the raw
     // model values (`fc` is inert in `.op` otherwise).
     let warnings = circuit
@@ -2520,6 +2664,10 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<NlinSolution> {
         jfet_currents: nc.jfets.iter().map(|q| q.m * q.cdrain).collect(),
         switch_currents,
         expr_currents,
+        diode_terminals,
+        bjt_terminals,
+        jfet_terminals,
+        expr_terminals,
         warnings,
         #[cfg(test)]
         bench: nc.bench,
