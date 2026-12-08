@@ -82,6 +82,28 @@ is the catalog of expected behavior per device family, plus netlists under
 
 ## Changelog
 
+- 2026-12-08 — Mechanical split of the two largest remaining parser files.
+  `rgspice-core/src/parser/subcircuits.rs` (~880 lines) →
+  `rgspice-core/src/parser/subcircuits/`: `mod.rs` (shared flattening types
+  `FormalContext`/`FlatStatement`/`FlatDeck`/`SubcktDefinition`/`Formals`,
+  `param_ctx_for`, re-exports — `is_inst_token`/`inst_rename`/`rename_node`
+  only under `cfg(test)`, for the `parser/tests.rs` glob import),
+  `collect.rs` (structural `.subckt` pass:
+  `collect_subckts`, header/formal parsing), `expand.rs` (`Expander`:
+  `run`/`expand_x`/`emit_body`, R6 two-phase formal resolution),
+  `rename.rs` (T1b renames: `is_inst_token`, `inst_rename`, `rename_node`,
+  `rename_device`, expression-node rename).
+  `rgspice-core/src/parser/devices.rs` (~870 lines) →
+  `rgspice-core/src/parser/devices/`: `mod.rs` (`device` dispatch,
+  `value_expression_start`), `linear.rs` (S1 `R`/`C`/`L`/`V`/`I` + R15
+  `Rser` + R11/R16 `K`), `nonlinear.rs` (S2/R8 `D`/`Q`/`J`/`S` +
+  `inst_rule45`), `controlled.rs` (T1a/R3 `H`/`E`/`G`/`F` +
+  `VALUE={expr}`). No behavior, public-API (`parser::parse`/
+  `parser::parse_collect` unchanged), netlist-syntax or output change;
+  items crossing module boundaries became `pub(crate)`/`pub(super)`
+  (`SubcktDefinition`/`FormalContext` fields, `rename_device`, the
+  per-family device builders, the `*_INST_RULE4` imports). Full suite
+  green, clippy clean.
 - 2026-12-08 — Mechanical split of `rgspice-core/src/expression.rs` (~1545
   lines) into `rgspice-core/src/expression/`: `mod.rs` (module doc,
   `PT_FUDGE`/`NEG_INF` constants, `ExpressionError`, shared `error` helper,
