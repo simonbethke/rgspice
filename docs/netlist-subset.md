@@ -176,8 +176,8 @@ Forms accepted (all are standard SPICE notation):
   ignored tail is restricted to letters — digit tails (`320V4`) stay
   errors. Consequences: an exponent with no digits parses (`1e` = 1,
   C-faithful: empty exponent → 10⁰, `inpeval.c:120-138`), and `1a` = 1
-  (LTspice-faithful; C reads `a` = 1e-18 — adding `a` to the table is an
-  open decision, `open-tasks.md` R14).
+  (LTspice-faithful; C reads `a` = 1e-18 — `a`/`A` stay out of the table,
+  decision 2026-12-08, `open-tasks.md` R14).
 - Sign only at the front: `−5k` OK; `5k−3` not a valid single value.
 
 Values must be finite (no `inf`/`nan`).

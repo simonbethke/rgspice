@@ -728,8 +728,9 @@ panic). Promoted to its own decision item R13 (2026-12-06).
 `value.rs`: the no-suffix branch of `parse_value` strips a trailing
 ASCII-letter run and parses the prefix. Side effects recorded in
 `netlist-subset.md` "Numeric values": `1e` = 1 (C-faithful, empty
-exponent) and `1a` = 1 (LTspice-faithful; C reads `a` = 1e-18 — open
-decision, see R14). `.param` error-class test token `1abc` → `320V4`.
+exponent) and `1a` = 1 (LTspice-faithful; C reads `a` = 1e-18 —
+decision 2026-12-08: status quo, see R14). `.param` error-class test
+token `1abc` → `320V4`.
 
 **Evidence:** LTspice accepts unit suffixes on values — the webspice
 `Lumex.asc` (a working LTspice schematic) uses `SYMATTR Value 320V` on `V2`
@@ -797,8 +798,12 @@ first, per repo convention.
 (`inpeval.c:172-175`), missing from rgspice's table. Unlike `g`/`t` this is
 **not** a pure fidelity fix: LTspice's table has no `a`, so LTspice ignores
 it (`1a` = 1) while C reads 1e-18 — adding `a` to rgspice would be a
-C-vs-LTspice divergence decision, not a bug fix. Recorded here; no action
-without a decision.
+C-vs-LTspice divergence decision, not a bug fix.
+
+**Decision (2026-12-08, user):** status quo — `a`/`A` stay out of the
+suffix table; `1a` = 1 (LTspice-faithful, via the R13 letter-tail rule).
+No code change; `netlist-subset.md` "Numeric values" updated from "open
+decision" to the recorded decision.
 
 **Tests:** failing test first: `1g` = 1e9, `1G` = 1e9, `5t` = 5e12, `5T` =
 5e12; existing suffix tests unchanged.

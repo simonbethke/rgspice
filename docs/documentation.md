@@ -82,6 +82,13 @@ is the catalog of expected behavior per device family, plus netlists under
 
 ## Changelog
 
+- 2026-12-08 — R14 `a`-suffix decision closed (user decision): status
+  quo — `a`/`A` stay out of the suffix table, `1a` = 1 (LTspice-faithful,
+  via the R13 letter-tail rule); the C behavior (`a` = 1e-18,
+  `inpeval.c:172-175`) is accepted as a divergence and recorded in
+  `netlist-subset.md` "Numeric values". No code change; `open-tasks.md`
+  R14 "Related observation" and `netlist-subset.md` updated from open
+  decision to recorded decision.
 - 2026-12-08 — `off` audit for JFET and switch (R9 follow-up (b)).
   JFET `off` reworked to the diode/BJT pattern (user decision, variant
   B): `vgs = vgd = 0` is forced in the Jct/Fix phases only; FLOAT+off
