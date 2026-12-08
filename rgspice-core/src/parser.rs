@@ -6,11 +6,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
-use crate::expr;
+use crate::expression;
 use crate::netlist::{
     Bjt, BjtModel, Cccs, Circuit, Cvcs, Device, Diode, DiodeModel, Element, ElementKind,
-    ExprSource, Instance, Jfet, JfetModel, Model, ModelDef, Mutual, NodeRef, Switch, SwitchModel,
-    Vccs, Vvcs,
+    ExpressionSource, Instance, Jfet, JfetModel, Model, ModelDef, Mutual, NodeRef, Switch,
+    SwitchModel, Vccs, Vvcs,
 };
 use crate::options::{self, Options};
 use crate::value::{brace_param, is_param_name, value_with_params};
@@ -73,7 +73,7 @@ impl Collector {
 /// A logical netlist line: first token plus the rest, with the 1-based
 /// physical line where it began (used for error reporting).
 #[derive(Clone)]
-struct Stmt {
+struct Statement {
     first: String,
     rest: Vec<String>,
     line: u32,
@@ -81,7 +81,7 @@ struct Stmt {
 
 /// The device prefix (case-insensitive) and the name remainder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DevPrefix {
+enum DevicePrefix {
     /// A linear S1 element.
     Lin(ElementKind),
     /// A diode (S2).
@@ -136,7 +136,7 @@ enum LineKind {
 
 /// The resolved parameter context of one flattened statement (T1b): the
 /// global `.param` table with the instance's formal values on top.
-struct FormalCtx {
+struct FormalContext {
     /// The subcircuit the context was created for.
     subckt: String,
     /// The instance refdes, as written on the `X` line.
@@ -154,27 +154,27 @@ struct FormalCtx {
 /// The value-lookup context for one flattened statement (T1b): the T1a
 /// substitution with the instance's formal values and the valueless-formal
 /// check (reported at the `X` line, docs "T1b — errors").
-struct Pm<'a> {
+struct ParamContext<'a> {
     params: &'a HashMap<String, f64>,
     unvalued: &'a HashSet<String>,
     /// `(subckt, refdes, X line)` for a statement flattened from a body.
-    err: Option<(&'a str, &'a str, u32)>,
+    error: Option<(&'a str, &'a str, u32)>,
 }
 
-impl<'a> Pm<'a> {
+impl<'a> ParamContext<'a> {
     /// A value at a value position: a valueless formal of the enclosing
     /// instance is an error at the `X` line (bare name or `{name}` brace,
     /// R3); otherwise the T1a substitution applies.
-    fn value(&self, tok: &str, line: u32) -> Result<f64> {
+    fn value(&self, token: &str, line: u32) -> Result<f64> {
         // The brace check runs first so an unterminated `{` errors
         // before any lookup (docs "R3 — brace substitution").
-        let name = match brace_param(tok, line)? {
+        let name = match brace_param(token, line)? {
             Some(n) if !n.is_empty() => n,
-            _ if is_param_name(tok) => tok,
+            _ if is_param_name(token) => token,
             _ => "",
         };
         self.check_valueless(name)?;
-        value_with_params(tok, self.params, line)
+        value_with_params(token, self.params, line)
     }
 
     /// The valueless-formal check for a bare name (R3 expression folding):
@@ -185,7 +185,7 @@ impl<'a> Pm<'a> {
         if name.is_empty() {
             return Ok(());
         }
-        if let Some((sc, rd, xl)) = self.err {
+        if let Some((sc, rd, xl)) = self.error {
             if self.unvalued.contains(name) {
                 return Err(Error::at(
                     format!("subcircuit '{sc}' parameter '{name}' has no value (instance '{rd}')"),
@@ -200,16 +200,16 @@ impl<'a> Pm<'a> {
 /// One statement of the flattened deck (T1b) with the formal context of
 /// its `X` instance (None = top level).
 #[derive(Clone)]
-struct FlatStmt {
-    stmt: Stmt,
+struct FlatStatement {
+    stmt: Statement,
     ctx: Option<usize>,
 }
 
 /// The flattened deck (T1b): the top-level statements in order with every
 /// `X` instance replaced by a renamed copy of its subcircuit body.
 struct FlatDeck {
-    stmts: Vec<FlatStmt>,
-    ctxs: Vec<FormalCtx>,
+    stmts: Vec<FlatStatement>,
+    ctxs: Vec<FormalContext>,
     /// The expanded `X` instances in expansion order (R17 pin currents).
     instances: Vec<Instance>,
 }
@@ -220,7 +220,7 @@ struct FlatDeck {
 type Formals = Vec<(String, Option<(String, u32)>)>;
 
 /// A `.subckt` definition collected in the structural pass (T1b).
-struct SubDef {
+struct SubcktDefinition {
     /// The subcircuit name (case-sensitive, letter-start).
     name: String,
     /// The formal port names, in order.
@@ -236,7 +236,7 @@ struct SubDef {
     /// The body statements (device lines, `.model` lines, other dot
     /// lines); the body `.param` lines and the nested `.subckt` blocks
     /// are excluded (the latter are their own definitions).
-    body: Vec<Stmt>,
+    body: Vec<Statement>,
 }
 
 /// Parse a full netlist into a validated `Circuit`.
@@ -267,9 +267,9 @@ pub fn parse(input: &str) -> Result<Circuit> {
 /// [`MAX_COLLECTED_ERRORS`]. An `Err` never carries a partial circuit —
 /// on success the circuit is complete.
 pub(crate) fn parse_collect(input: &str) -> std::result::Result<Circuit, Vec<Error>> {
-    let mut col = Collector::collecting();
-    let circuit = parse_impl(input, &mut col);
-    let mut errors = col.errors;
+    let mut collector = Collector::collecting();
+    let circuit = parse_impl(input, &mut collector);
+    let mut errors = collector.errors;
     // An error that did not go through the collector (resolve_controls'
     // internal-error branch, the include-depth limit) still propagates in
     // collect mode and joins the collected list.
@@ -286,47 +286,47 @@ pub(crate) fn parse_collect(input: &str) -> std::result::Result<Circuit, Vec<Err
         return Err(errors);
     }
     match circuit {
-        Ok(c) => Ok(c),
+        Ok(circuit) => Ok(circuit),
         Err(e) => Err(vec![e]),
     }
 }
 
 /// The parse pipeline (include splice → logical lines → subcircuit
 /// collection → `.param`/`.options` → `X` expansion → passes A/2a/2b →
-/// controlled-source post-pass). `col` selects fail-fast (the first error
+/// controlled-source post-pass). `collector` selects fail-fast (the first error
 /// aborts, exactly like `?` did) or collect mode (R10: every error is
 /// recorded via [`Collector`] and the offending line/instance is skipped).
-fn parse_impl(input: &str, col: &mut Collector) -> Result<Circuit> {
-    let mut c = Circuit::default();
+fn parse_impl(input: &str, collector: &mut Collector) -> Result<Circuit> {
+    let mut circuit = Circuit::default();
 
     // R4: the text-level include splice runs before everything else, so an
     // include error precedes any parse error (docs "Includes").
-    let input = splice_includes(input, col)?;
+    let input = splice_includes(input, collector)?;
 
     // T1b: the structural subcircuit pass runs first (a subcircuit error
     // precedes every other error, docs "T1b — errors").
-    let lines = logical_lines(&input, col)?;
-    let (top, subs) = collect_subckts(lines, col)?;
+    let lines = logical_lines(&input, collector)?;
+    let (top, subs) = collect_subckts(lines, collector)?;
 
     // T1a/R6: the top-level `.param` lines are collected (deck order,
     // last definition wins) and resolved to a fixed point, then the
     // top-level `.options` lines are applied (deck order) — before any
     // value is parsed (T1a error precedence).
     let mut param_entries: Vec<ParamEntry> = Vec::new();
-    let mut option_stmts: Vec<Stmt> = Vec::new();
-    for s in &top {
-        if s.first.starts_with('.') {
-            match s.first.to_ascii_lowercase().as_str() {
-                ".param" => param_entries.extend(param_line_entries(s)),
-                ".options" => option_stmts.push(s.clone()),
+    let mut option_stmts: Vec<Statement> = Vec::new();
+    for stmt in &top {
+        if stmt.first.starts_with('.') {
+            match stmt.first.to_ascii_lowercase().as_str() {
+                ".param" => param_entries.extend(param_line_entries(stmt)),
+                ".options" => option_stmts.push(stmt.clone()),
                 _ => {}
             }
         }
     }
-    let params = finalize_params(param_entries, col)?;
-    for s in &option_stmts {
-        if let Err(e) = options::apply_opts(&s.rest, &mut c.options, s.line, &params) {
-            match col.handle(e) {
+    let params = finalize_params(param_entries, collector)?;
+    for stmt in &option_stmts {
+        if let Err(e) = options::apply_opts(&stmt.rest, &mut circuit.options, stmt.line, &params) {
+            match collector.handle(e) {
                 Some(e) => return Err(e),
                 None => continue,
             }
@@ -336,10 +336,10 @@ fn parse_impl(input: &str, col: &mut Collector) -> Result<Circuit> {
     // T1b: expand the `X` instances (deck order) into the flattened deck.
     let global_bjt_models: HashSet<String> = top
         .iter()
-        .filter(|s| s.first.eq_ignore_ascii_case(".model") && s.rest.len() >= 2)
+        .filter(|stmt| stmt.first.eq_ignore_ascii_case(".model") && stmt.rest.len() >= 2)
         // Case-insensitive like the `.model` type dispatch (R7).
-        .filter(|s| matches!(s.rest[1].to_ascii_lowercase().as_str(), "npn" | "pnp"))
-        .map(|s| s.rest[0].clone())
+        .filter(|stmt| matches!(stmt.rest[1].to_ascii_lowercase().as_str(), "npn" | "pnp"))
+        .map(|stmt| stmt.rest[0].clone())
         .collect();
     let deck = Expander {
         defs: &subs,
@@ -350,7 +350,7 @@ fn parse_impl(input: &str, col: &mut Collector) -> Result<Circuit> {
         ctxs: Vec::new(),
         instances: Vec::new(),
         out: Vec::new(),
-        col: &mut *col,
+        collector: &mut *collector,
     }
     .run(top)?;
 
@@ -361,14 +361,14 @@ fn parse_impl(input: &str, col: &mut Collector) -> Result<Circuit> {
     // `.options` lines were applied above and are not in the deck; body
     // `.param` lines became formals during collection.
     let mut model_lines: Vec<ModelLine> = Vec::new();
-    let mut device_stmts: Vec<FlatStmt> = Vec::new();
-    let mut body_option_stmts: Vec<Stmt> = Vec::new();
+    let mut device_stmts: Vec<FlatStatement> = Vec::new();
+    let mut body_option_stmts: Vec<Statement> = Vec::new();
     for fs in &deck.stmts {
-        let s = &fs.stmt;
-        if s.first.starts_with('.') {
-            let kind = match dot_stmt(&mut c, s) {
+        let stmt = &fs.stmt;
+        if stmt.first.starts_with('.') {
+            let kind = match dot_statement(&mut circuit, stmt) {
                 Ok(k) => k,
-                Err(e) => match col.handle(e) {
+                Err(e) => match collector.handle(e) {
                     Some(e) => return Err(e),
                     None => continue,
                 },
@@ -377,28 +377,30 @@ fn parse_impl(input: &str, col: &mut Collector) -> Result<Circuit> {
                 DotKind::Other => {}
                 DotKind::Model { name } => {
                     if !is_valid_model_name(&name) {
-                        match col.handle(Error::at(format!("invalid model name '{name}'"), s.line))
+                        match collector
+                            .handle(Error::at(format!("invalid model name '{name}'"), stmt.line))
                         {
                             Some(e) => return Err(e),
                             None => continue,
                         }
                     }
                     if model_lines.iter().any(|m| m.name == name) {
-                        match col
-                            .handle(Error::at(format!("duplicate model name '{name}'"), s.line))
-                        {
+                        match collector.handle(Error::at(
+                            format!("duplicate model name '{name}'"),
+                            stmt.line,
+                        )) {
                             Some(e) => return Err(e),
                             None => continue,
                         }
                     }
                     model_lines.push(ModelLine {
                         name,
-                        rest: s.rest[1..].to_vec(),
-                        line: s.line,
+                        rest: stmt.rest[1..].to_vec(),
+                        line: stmt.line,
                         ctx: fs.ctx,
                     });
                 }
-                DotKind::Options => body_option_stmts.push(s.clone()),
+                DotKind::Options => body_option_stmts.push(stmt.clone()),
                 DotKind::Param => {} // unreachable (see above)
             }
         } else {
@@ -408,9 +410,9 @@ fn parse_impl(input: &str, col: &mut Collector) -> Result<Circuit> {
 
     // The body `.options` lines (global `.param` substitution; accepted
     // edge, docs "T1b — subcircuits").
-    for s in &body_option_stmts {
-        if let Err(e) = options::apply_opts(&s.rest, &mut c.options, s.line, &params) {
-            match col.handle(e) {
+    for stmt in &body_option_stmts {
+        if let Err(e) = options::apply_opts(&stmt.rest, &mut circuit.options, stmt.line, &params) {
+            match collector.handle(e) {
                 Some(e) => return Err(e),
                 None => continue,
             }
@@ -420,17 +422,17 @@ fn parse_impl(input: &str, col: &mut Collector) -> Result<Circuit> {
     // Pass 2a: resolve and validate all models (flattened-deck order).
     let mut models: Vec<Model> = Vec::with_capacity(model_lines.len());
     for ml in &model_lines {
-        let pm = pm_for(ml.ctx, &deck.ctxs, &params);
+        let param_ctx = param_ctx_for(ml.ctx, &deck.ctxs, &params);
         let def = match parse_model(
             &ml.name,
             &ml.rest,
             ml.line,
-            &c.options,
-            &pm,
-            &mut c.warnings,
+            &circuit.options,
+            &param_ctx,
+            &mut circuit.warnings,
         ) {
             Ok(d) => d,
-            Err(e) => match col.handle(e) {
+            Err(e) => match collector.handle(e) {
                 Some(e) => return Err(e),
                 None => continue,
             },
@@ -448,25 +450,25 @@ fn parse_impl(input: &str, col: &mut Collector) -> Result<Circuit> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut device_lines: Vec<u32> = Vec::new();
     for fs in &device_stmts {
-        let pm = pm_for(fs.ctx, &deck.ctxs, &params);
-        match device(&mut c, &mut seen, &models, &pm, &fs.stmt) {
+        let param_ctx = param_ctx_for(fs.ctx, &deck.ctxs, &params);
+        match device(&mut circuit, &mut seen, &models, &param_ctx, &fs.stmt) {
             Ok(()) => device_lines.push(fs.stmt.line),
-            Err(e) => match col.handle(e) {
+            Err(e) => match collector.handle(e) {
                 Some(e) => return Err(e),
                 None => continue,
             },
         }
     }
-    c.models = models;
+    circuit.models = models;
     // R17: the expanded `X` instances (chain + pins), in expansion order.
-    c.instances = deck.instances;
+    circuit.instances = deck.instances;
 
     // Post-pass (T1a): shorted `H`/`E` checks and the `H`/`F`
     // control-source resolution (forward references are valid).
-    resolve_controls(&mut c, &device_lines, col)?;
+    resolve_controls(&mut circuit, &device_lines, collector)?;
     // Post-pass (R11): `K` reference validation (forward references valid).
-    resolve_mutual(&c, &device_lines, col)?;
-    Ok(c)
+    resolve_mutual(&circuit, &device_lines, collector)?;
+    Ok(circuit)
 }
 
 /// Parse the `name=value` pairs of a `.param`-grammar line (simple form,
@@ -482,19 +484,19 @@ fn param_pairs(rest: &[String], line: u32) -> Result<Vec<(String, String)>> {
     };
     // `;` separates pairs (C lexer: `;` is a solo token), so the tokens
     // are first expanded on `;` (docs "T1a — .param").
-    let mut toks: Vec<&str> = Vec::new();
+    let mut tokens: Vec<&str> = Vec::new();
     for t in rest {
         for part in t.split(';') {
             if !part.is_empty() {
-                toks.push(part);
+                tokens.push(part);
             }
         }
     }
     let mut out: Vec<(String, String)> = Vec::new();
     let mut i = 0;
-    while i < toks.len() {
-        let tok = toks[i];
-        let (bare, inline) = split_tok(tok);
+    while i < tokens.len() {
+        let token = tokens[i];
+        let (bare, inline) = split_token(token);
         if !is_param_name(bare) {
             return Err(Error::at(format!("invalid parameter name '{bare}'"), line));
         }
@@ -503,9 +505,9 @@ fn param_pairs(rest: &[String], line: u32) -> Result<Vec<(String, String)>> {
                 return malformed();
             }
             v.to_string()
-        } else if toks.get(i + 1) == Some(&"=") {
+        } else if tokens.get(i + 1) == Some(&"=") {
             // Detached form: `name = value`.
-            match toks.get(i + 2) {
+            match tokens.get(i + 2) {
                 Some(v) => {
                     i += 2;
                     v.to_string()
@@ -525,7 +527,7 @@ fn param_pairs(rest: &[String], line: u32) -> Result<Vec<(String, String)>> {
 }
 
 /// One entry of the top-level `.param` table (R6, docs "R6 — top-level
-/// `.param` table"): a `name=value` pair awaiting resolution — `err` is the
+/// `.param` table"): a `name=value` pair awaiting resolution — `error` is the
 /// error of its latest resolution attempt (`Some` exactly while the pair is
 /// unresolved) — or a structurally invalid `.param` line, recorded for
 /// finalization instead of aborting the collection.
@@ -535,7 +537,7 @@ enum ParamEntry {
         name: String,
         raw: String,
         line: u32,
-        err: Option<Error>,
+        error: Option<Error>,
     },
     /// A structurally invalid `.param` line (its own error, in deck order).
     Bad(Error),
@@ -545,15 +547,15 @@ enum ParamEntry {
 /// become `Pair` entries; a structurally invalid line becomes a single
 /// `Bad` entry (the remaining pairs of the line are skipped — the per-line
 /// abort inside `param_pairs` semantics is kept for one line).
-fn param_line_entries(s: &Stmt) -> Vec<ParamEntry> {
-    match param_pairs(&s.rest, s.line) {
+fn param_line_entries(stmt: &Statement) -> Vec<ParamEntry> {
+    match param_pairs(&stmt.rest, stmt.line) {
         Ok(pairs) => pairs
             .into_iter()
             .map(|(name, raw)| ParamEntry::Pair {
                 name,
                 raw,
-                line: s.line,
-                err: None,
+                line: stmt.line,
+                error: None,
             })
             .collect(),
         Err(e) => vec![ParamEntry::Bad(e)],
@@ -569,7 +571,7 @@ fn param_line_entries(s: &Stmt) -> Vec<ParamEntry> {
 /// entry in deck order reports its own error.
 fn finalize_params(
     raw_entries: Vec<ParamEntry>,
-    col: &mut Collector,
+    collector: &mut Collector,
 ) -> Result<HashMap<String, f64>> {
     // Dedup: a redefined name replaces its entry in place (first-appearance
     // position, last definition wins — consistent with `add_formal`).
@@ -597,7 +599,7 @@ fn finalize_params(
                 name,
                 raw,
                 line,
-                err,
+                error,
             } = e
             {
                 if params.contains_key(name) {
@@ -606,10 +608,10 @@ fn finalize_params(
                 match param_value(raw, &params, *line) {
                     Ok(v) => {
                         params.insert(name.clone(), v);
-                        *err = None;
+                        *error = None;
                         progressed = true;
                     }
-                    Err(e) => *err = Some(e),
+                    Err(e) => *error = Some(e),
                 }
             }
         }
@@ -626,7 +628,7 @@ fn finalize_params(
                 name,
                 raw,
                 line,
-                err: Some(_),
+                error: Some(_),
             } = e
             {
                 Some((name.clone(), raw.clone(), *line))
@@ -636,28 +638,30 @@ fn finalize_params(
         })
         .collect();
     if let Some(e) = parametric_cycle_error(&stuck_items) {
-        match col.handle(e) {
+        match collector.handle(e) {
             Some(e) => return Err(e),
             // Collect mode: the cycle is recorded; every Bad/stuck error
             // is reported too, then parsing continues with the table that
             // holds only the resolved pairs.
             None => {
-                report_param_errors(&entries, col);
+                report_param_errors(&entries, collector);
                 return Ok(params);
             }
         }
     }
-    if col.collect {
+    if collector.collect {
         // Collect mode: every Bad/stuck entry in deck order reports its
         // own error; parsing continues with the resolved table.
-        report_param_errors(&entries, col);
+        report_param_errors(&entries, collector);
         return Ok(params);
     }
     // Otherwise the first Bad/stuck entry in deck order reports.
     for e in &entries {
         match e {
-            ParamEntry::Bad(err) => return Err(err.clone()),
-            ParamEntry::Pair { err: Some(err), .. } => return Err(err.clone()),
+            ParamEntry::Bad(error) => return Err(error.clone()),
+            ParamEntry::Pair {
+                error: Some(error), ..
+            } => return Err(error.clone()),
             _ => {}
         }
     }
@@ -665,15 +669,17 @@ fn finalize_params(
 }
 
 /// Collect mode (R10): report every `Bad`/stuck `.param` entry in deck
-/// order through `col` (dedup and cap apply).
-fn report_param_errors(entries: &[ParamEntry], col: &mut Collector) {
+/// order through `collector` (dedup and cap apply).
+fn report_param_errors(entries: &[ParamEntry], collector: &mut Collector) {
     for e in entries {
         match e {
-            ParamEntry::Bad(err) => {
-                col.handle(err.clone());
+            ParamEntry::Bad(error) => {
+                collector.handle(error.clone());
             }
-            ParamEntry::Pair { err: Some(err), .. } => {
-                col.handle(err.clone());
+            ParamEntry::Pair {
+                error: Some(error), ..
+            } => {
+                collector.handle(error.clone());
             }
             _ => {}
         }
@@ -684,7 +690,7 @@ fn report_param_errors(entries: &[ParamEntry], col: &mut Collector) {
 /// value resolution"): the plain S1 grammar first (`value_with_params`:
 /// plain values with unit suffixes, defined bare names, defined `{brace}`
 /// references), then — only when that fails — the expression grammar
-/// (`expr::parse`/`expr::eval`) with a voltage closure that always errors
+/// (`expression::parse`/`expression::eval`) with a voltage closure that always errors
 /// (a `.param` has no circuit context). When both stages fail, the stage-1
 /// error is kept (`invalid value '<raw>'`).
 fn param_value(raw: &str, scope: &HashMap<String, f64>, line: u32) -> Result<f64> {
@@ -696,21 +702,21 @@ fn param_value(raw: &str, scope: &HashMap<String, f64>, line: u32) -> Result<f64
     if let Ok(v) = stage1 {
         return Ok(v);
     }
-    let tree = match expr::parse(raw) {
+    let tree = match expression::parse(raw) {
         Ok(t) => t,
         // Fails the expression grammar too: keep the stage-1 error.
         Err(_) => return stage1,
     };
-    let no_voltages = |n: &str| -> std::result::Result<f64, expr::ExprError> {
-        Err(expr::ExprError {
+    let no_voltages = |n: &str| -> std::result::Result<f64, expression::ExpressionError> {
+        Err(expression::ExpressionError {
             msg: format!("node voltage '{n}' is not allowed in .param expressions"),
         })
     };
-    let env = expr::Env {
+    let env = expression::Env {
         params: scope,
         voltages: &no_voltages,
     };
-    expr::eval(&tree, &env).map_err(|e| Error::at(e.msg, line))
+    expression::eval(&tree, &env).map_err(|e| Error::at(e.msg, line))
 }
 
 /// The parameter names referenced by a raw `.param` value token (R6 cycle
@@ -718,7 +724,7 @@ fn param_value(raw: &str, scope: &HashMap<String, f64>, line: u32) -> Result<f64
 /// traversal order. A token that does not parse as an expression has no
 /// references (its error is a value error, never a cycle member).
 fn param_refs(raw: &str) -> Vec<String> {
-    let Ok(tree) = expr::parse(raw) else {
+    let Ok(tree) = expression::parse(raw) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -726,8 +732,8 @@ fn param_refs(raw: &str) -> Vec<String> {
     out
 }
 
-fn collect_param_refs(n: &expr::Node, out: &mut Vec<String>) {
-    use expr::Node;
+fn collect_param_refs(n: &expression::Node, out: &mut Vec<String>) {
+    use expression::Node;
     match n {
         Node::Param(p) => out.push(p.clone()),
         Node::Neg(a) => collect_param_refs(a, out),
@@ -869,16 +875,16 @@ fn resolve_items(
 /// comment line, so it does not interrupt a `+` continuation chain) and the
 /// file content is inserted immediately after it; all error line numbers
 /// refer to the combined (post-splice) deck.
-fn splice_includes(input: &str, col: &mut Collector) -> Result<String> {
+fn splice_includes(input: &str, collector: &mut Collector) -> Result<String> {
     let mut out: Vec<String> = Vec::new();
-    splice_into(input, None, &mut Vec::new(), &mut out, col)?;
+    splice_into(input, None, &mut Vec::new(), &mut out, collector)?;
     Ok(out.join("\n"))
 }
 
 /// Recursive half of `splice_includes`: `base` is the resolved directory of
 /// the including file (None at the top level), `stack` the resolved paths of
 /// the active includes (cycle detection), `out` the combined deck lines so
-/// far, `col` the active error collector. Non-include lines pass through
+/// far, `collector` the active error collector. Non-include lines pass through
 /// verbatim. Fail-fast: the first problem aborts the whole splice. Collect:
 /// every problem is recorded and the offending line becomes a `*` comment
 /// placeholder so later line numbers stay deck-based.
@@ -887,7 +893,7 @@ fn splice_into(
     base: Option<&Path>,
     stack: &mut Vec<String>,
     out: &mut Vec<String>,
-    col: &mut Collector,
+    collector: &mut Collector,
 ) -> Result<()> {
     for raw in text.lines() {
         let t = raw.trim();
@@ -922,7 +928,7 @@ fn splice_into(
         let Some(name) = name else {
             // Missing filename: fail-fast aborts; collect records and keeps
             // a bare `*` placeholder so the line numbers stay deck-based.
-            match col.handle(Error::at("include filename missing", line)) {
+            match collector.handle(Error::at("include filename missing", line)) {
                 Some(e) => return Err(e),
                 None => {
                     out.push("*".to_string());
@@ -957,7 +963,7 @@ fn splice_into(
         let Some(resolved) = resolved else {
             // Not found: fail-fast aborts; collect records and keeps a
             // placeholder line, then continues with the rest of the deck.
-            match col.handle(Error::at(format!("include file not found '{name}'"), line)) {
+            match collector.handle(Error::at(format!("include file not found '{name}'"), line)) {
                 Some(e) => return Err(e),
                 None => {
                     out.push(format!("* included: {name}"));
@@ -973,7 +979,7 @@ fn splice_into(
         if stack.contains(&key) {
             // Circular: fail-fast aborts; collect records and keeps a
             // placeholder (no recursion into the cycle), then continues.
-            match col.handle(Error::at(format!("circular include: '{key}'"), line)) {
+            match collector.handle(Error::at(format!("circular include: '{key}'"), line)) {
                 Some(e) => return Err(e),
                 None => {
                     out.push(format!("* included: {name}"));
@@ -992,14 +998,15 @@ fn splice_into(
                 // invalid-UTF-8 file): fail-fast aborts; collect records the
                 // same not-found error and continues (the placeholder above
                 // is already in the combined deck).
-                match col.handle(Error::at(format!("include file not found '{name}'"), line)) {
+                match collector.handle(Error::at(format!("include file not found '{name}'"), line))
+                {
                     Some(e) => return Err(e),
                     None => continue,
                 }
             }
         };
         stack.push(key);
-        splice_into(&content, resolved.parent(), stack, out, col)?;
+        splice_into(&content, resolved.parent(), stack, out, collector)?;
         stack.pop();
     }
     Ok(())
@@ -1011,12 +1018,12 @@ fn splice_into(
 /// parens — so this cannot split a value.
 fn split_model_tokens(rest: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(rest.len());
-    for (i, tok) in rest.iter().enumerate() {
+    for (i, token) in rest.iter().enumerate() {
         if i == 0 {
-            out.push(tok.clone());
+            out.push(token.clone());
             continue;
         }
-        for frag in tok.split(['(', ')']) {
+        for frag in token.split(['(', ')']) {
             if !frag.is_empty() {
                 out.push(frag.to_string());
             }
@@ -1027,24 +1034,24 @@ fn split_model_tokens(rest: &[String]) -> Vec<String> {
 
 /// Split the input into logical lines: join `+`-continuations, ignore
 /// comments and blank lines (comments do not break a continuation chain),
-/// and stop after `.end` (the rest of the input is ignored). `col` is the
+/// and stop after `.end` (the rest of the input is ignored). `collector` is the
 /// active error collector: fail-fast aborts on the first problem, collect
 /// records it and skips the offending line.
-fn logical_lines(input: &str, col: &mut Collector) -> Result<Vec<Stmt>> {
-    let mut out: Vec<Stmt> = Vec::new();
-    let mut pending: Option<Stmt> = None;
+fn logical_lines(input: &str, collector: &mut Collector) -> Result<Vec<Statement>> {
+    let mut out: Vec<Statement> = Vec::new();
+    let mut pending: Option<Statement> = None;
 
-    fn flush(out: &mut Vec<Stmt>, p: &mut Option<Stmt>) {
-        if let Some(mut s) = p.take() {
+    fn flush(out: &mut Vec<Statement>, p: &mut Option<Statement>) {
+        if let Some(mut stmt) = p.take() {
             // `.model` lines only: `(`/`)` separate tokens (the LTspice
             // form `.model NAME D(IS=1N)`; C-faithful — `INPgetTok`,
             // inpgtok.c:28-90, used by `INPdomodel` for model lines).
             // Applied here so `+`-continuation-joined lines are covered;
             // the model name token is never split (name validation kept).
-            if s.first.eq_ignore_ascii_case(".model") && s.rest.len() > 1 {
-                s.rest = split_model_tokens(&s.rest);
+            if stmt.first.eq_ignore_ascii_case(".model") && stmt.rest.len() > 1 {
+                stmt.rest = split_model_tokens(&stmt.rest);
             }
-            out.push(s);
+            out.push(stmt);
         }
     }
 
@@ -1064,7 +1071,7 @@ fn logical_lines(input: &str, col: &mut Collector) -> Result<Vec<Stmt>> {
         }
         if t.starts_with('+') {
             let Some(p) = pending.take() else {
-                match col.handle(Error::at("continuation '+' with no preceding line", line)) {
+                match collector.handle(Error::at("continuation '+' with no preceding line", line)) {
                     Some(e) => return Err(e),
                     None => continue,
                 }
@@ -1075,7 +1082,7 @@ fn logical_lines(input: &str, col: &mut Collector) -> Result<Vec<Stmt>> {
                 .split_ascii_whitespace()
                 .map(str::to_string)
                 .collect();
-            pending = Some(Stmt {
+            pending = Some(Statement {
                 first: p.first,
                 rest: [p.rest, rest].concat(),
                 line: p.line,
@@ -1089,55 +1096,55 @@ fn logical_lines(input: &str, col: &mut Collector) -> Result<Vec<Stmt>> {
         let rest: Vec<String> = parts.map(str::to_string).collect();
         flush(&mut out, &mut pending);
         if first.eq_ignore_ascii_case(".end") {
-            out.push(Stmt { first, rest, line });
+            out.push(Statement { first, rest, line });
             break 'outer;
         }
-        pending = Some(Stmt { first, rest, line });
+        pending = Some(Statement { first, rest, line });
     }
     flush(&mut out, &mut pending);
     Ok(out)
 }
 
 /// Handle one dot-statement.
-fn dot_stmt(c: &mut Circuit, s: &Stmt) -> Result<DotKind> {
-    let kw = s.first.to_ascii_lowercase();
+fn dot_statement(circuit: &mut Circuit, stmt: &Statement) -> Result<DotKind> {
+    let kw = stmt.first.to_ascii_lowercase();
     match kw.as_str() {
         ".title" => {
-            if s.rest.is_empty() {
-                return Err(Error::at("'.title' requires a text argument", s.line));
+            if stmt.rest.is_empty() {
+                return Err(Error::at("'.title' requires a text argument", stmt.line));
             }
-            if c.title.is_some() {
-                return Err(Error::at(".title given more than once", s.line));
+            if circuit.title.is_some() {
+                return Err(Error::at(".title given more than once", stmt.line));
             }
-            c.title = Some(s.rest.join(" "));
+            circuit.title = Some(stmt.rest.join(" "));
             Ok(DotKind::Other)
         }
         ".op" => {
-            if !s.rest.is_empty() {
+            if !stmt.rest.is_empty() {
                 return Err(Error::at(
                     "unsupported arguments to '.op' (not yet implemented in stage S1)",
-                    s.line,
+                    stmt.line,
                 ));
             }
-            if c.has_op {
-                return Err(Error::at(".op given more than once", s.line));
+            if circuit.has_op {
+                return Err(Error::at(".op given more than once", stmt.line));
             }
-            c.has_op = true;
-            c.op_line = Some(s.line);
+            circuit.has_op = true;
+            circuit.op_line = Some(stmt.line);
             Ok(DotKind::Other)
         }
         ".options" => Ok(DotKind::Options), // deferred: needs the `.param` table (T1a)
         ".param" => Ok(DotKind::Param),     // deferred: built after pass 1 (T1a)
         ".model" => {
-            let Some(name) = s.rest.first() else {
-                return Err(Error::at("not a valid model line: '.model'", s.line));
+            let Some(name) = stmt.rest.first() else {
+                return Err(Error::at("not a valid model line: '.model'", stmt.line));
             };
             Ok(DotKind::Model { name: name.clone() })
         }
         ".end" => Ok(DotKind::Other), // logical_lines stops parsing after `.end`
         _ => Err(Error::at(
             format!("unsupported statement '{kw}' (not yet implemented)"),
-            s.line,
+            stmt.line,
         )),
     }
 }
@@ -1145,14 +1152,14 @@ fn dot_stmt(c: &mut Circuit, s: &Stmt) -> Result<DotKind> {
 /// Collect the `.subckt` … `.ends` blocks (T1b, structural pass): the
 /// top deck (`.subckt` blocks removed, body `.param` lines stripped into
 /// formals) and the definitions. Depth-matched like C `find_ends`
-/// (`subckt.c:402`). `col` is the active error collector: in collect mode
+/// (`subckt.c:402`). `collector` is the active error collector: in collect mode
 /// a malformed or duplicated `.subckt` line pushes a discarded draft that
 /// consumes the block until its `.ends` (or EOF) without registering it,
 /// and every non-discarded open draft at EOF is reported.
 fn collect_subckts(
-    lines: Vec<Stmt>,
-    col: &mut Collector,
-) -> Result<(Vec<Stmt>, HashMap<String, SubDef>)> {
+    lines: Vec<Statement>,
+    collector: &mut Collector,
+) -> Result<(Vec<Statement>, HashMap<String, SubcktDefinition>)> {
     #[derive(Default)]
     struct Draft {
         name: String,
@@ -1160,26 +1167,26 @@ fn collect_subckts(
         ports: Vec<String>,
         formals: Formals,
         models: Vec<String>,
-        body: Vec<Stmt>,
+        body: Vec<Statement>,
         /// Collect-mode recovery marker: the `.subckt` line was malformed
         /// or duplicated; the draft consumes the block until `.ends` but is
         /// never registered (R10).
         discard: bool,
     }
-    let mut top: Vec<Stmt> = Vec::new();
-    let mut subs: HashMap<String, SubDef> = HashMap::new();
+    let mut top: Vec<Statement> = Vec::new();
+    let mut subs: HashMap<String, SubcktDefinition> = HashMap::new();
     let mut stack: Vec<Draft> = Vec::new();
 
-    for s in lines {
-        if s.first.eq_ignore_ascii_case(".subckt") {
-            let (name, ports, formals) = match parse_subckt_line(&s.rest, s.line) {
+    for stmt in lines {
+        if stmt.first.eq_ignore_ascii_case(".subckt") {
+            let (name, ports, formals) = match parse_subckt_line(&stmt.rest, stmt.line) {
                 Ok(v) => v,
-                Err(e) => match col.handle(e) {
+                Err(e) => match collector.handle(e) {
                     Some(e) => return Err(e),
                     None => {
                         stack.push(Draft {
                             discard: true,
-                            line: s.line,
+                            line: stmt.line,
                             ..Default::default()
                         });
                         continue;
@@ -1190,15 +1197,15 @@ fn collect_subckts(
             // an error at this (second) `.subckt` line. Discarded drafts do
             // not reserve names.
             if subs.contains_key(&name) || stack.iter().any(|d| !d.discard && d.name == name) {
-                match col.handle(Error::at(
+                match collector.handle(Error::at(
                     format!("duplicate subcircuit name '{name}'"),
-                    s.line,
+                    stmt.line,
                 )) {
                     Some(e) => return Err(e),
                     None => {
                         stack.push(Draft {
                             discard: true,
-                            line: s.line,
+                            line: stmt.line,
                             ..Default::default()
                         });
                         continue;
@@ -1207,14 +1214,14 @@ fn collect_subckts(
             }
             stack.push(Draft {
                 name,
-                line: s.line,
+                line: stmt.line,
                 ports,
                 formals,
                 ..Default::default()
             });
-        } else if s.first.eq_ignore_ascii_case(".ends") {
+        } else if stmt.first.eq_ignore_ascii_case(".ends") {
             let Some(d) = stack.pop() else {
-                match col.handle(Error::at("misplaced .ends line", s.line)) {
+                match collector.handle(Error::at("misplaced .ends line", stmt.line)) {
                     Some(e) => return Err(e),
                     None => continue,
                 }
@@ -1224,7 +1231,7 @@ fn collect_subckts(
             }
             subs.insert(
                 d.name.clone(),
-                SubDef {
+                SubcktDefinition {
                     name: d.name,
                     ports: d.ports,
                     formals: d.formals,
@@ -1234,42 +1241,42 @@ fn collect_subckts(
             );
         } else if let Some(d) = stack.last_mut() {
             // Inside a subcircuit body.
-            if s.first.eq_ignore_ascii_case(".model") {
+            if stmt.first.eq_ignore_ascii_case(".model") {
                 // Body models stay in the body (renamed on expansion) and
                 // are recorded for the model-reference rename.
-                if let Some(name) = s.rest.first() {
+                if let Some(name) = stmt.rest.first() {
                     d.models.push(name.clone());
                 }
-                d.body.push(s);
-            } else if s.first.eq_ignore_ascii_case(".param") {
+                d.body.push(stmt);
+            } else if stmt.first.eq_ignore_ascii_case(".param") {
                 // Body `.param` is subcircuit-local: its pairs are formals
                 // with defaults (last definition wins, docs "T1b —
                 // subcircuits"); the line itself is not part of the body.
                 // A malformed line contributes no formals (collect mode).
-                let pairs = match param_pairs(&s.rest, s.line) {
+                let pairs = match param_pairs(&stmt.rest, stmt.line) {
                     Ok(p) => p,
-                    Err(e) => match col.handle(e) {
+                    Err(e) => match collector.handle(e) {
                         Some(e) => return Err(e),
                         None => continue,
                     },
                 };
                 for (name, raw) in pairs {
-                    add_formal(&mut d.formals, name, Some((raw, s.line)));
+                    add_formal(&mut d.formals, name, Some((raw, stmt.line)));
                 }
             } else {
-                d.body.push(s);
+                d.body.push(stmt);
             }
         } else {
-            top.push(s);
+            top.push(stmt);
         }
     }
 
     // Unclosed definitions at EOF (C `find_ends` reports the first open
     // `.subckt` in fail-fast mode). Collect mode reports every
     // non-discarded open draft, earliest line first.
-    if col.collect {
+    if collector.collect {
         for d in stack.iter().filter(|d| !d.discard) {
-            col.handle(Error::at(
+            collector.handle(Error::at(
                 format!("no .ends line for subcircuit '{}'", d.name),
                 d.line,
             ));
@@ -1300,14 +1307,14 @@ fn parse_subckt_line(rest: &[String], line: u32) -> Result<(String, Vec<String>,
     let mut ports: Vec<String> = Vec::new();
     let mut formals: Formals = Vec::new();
     let mut in_params = false;
-    for tok in &rest[1..] {
-        if tok == "params:" {
+    for token in &rest[1..] {
+        if token == "params:" {
             // The literal lowercase keyword (C `strstr`, `inpcom.c:7894`):
             // starts the parameter block, is itself not a pair.
             in_params = true;
-        } else if let Some(i) = tok.find('=') {
+        } else if let Some(i) = token.find('=') {
             in_params = true;
-            let (bare, inline) = (&tok[..i], &tok[i + 1..]);
+            let (bare, inline) = (&token[..i], &token[i + 1..]);
             if !is_subckt_param_name(bare) {
                 return Err(Error::at(
                     format!("invalid subcircuit parameter name '{bare}'"),
@@ -1326,16 +1333,16 @@ fn parse_subckt_line(rest: &[String], line: u32) -> Result<(String, Vec<String>,
         } else if in_params {
             // A bare token after the first parameter marker: a valueless
             // formal.
-            if !is_subckt_param_name(tok) {
+            if !is_subckt_param_name(token) {
                 return Err(Error::at(
-                    format!("invalid subcircuit parameter name '{tok}'"),
+                    format!("invalid subcircuit parameter name '{token}'"),
                     line,
                 ));
             }
-            add_formal(&mut formals, tok.clone(), None);
+            add_formal(&mut formals, token.clone(), None);
         } else {
             // A leading bare token: a formal port.
-            ports.push(tok.clone());
+            ports.push(token.clone());
         }
     }
     Ok((first.clone(), ports, formals))
@@ -1374,26 +1381,26 @@ fn rejoin(name: &str, rest: &[String]) -> String {
     [vec![name.to_string()], rest.to_vec()].concat().join(" ")
 }
 
-/// True if `tok` starts with the ASCII prefix `prefix`, case-insensitively.
-/// Char-boundary safe: unlike `&tok[..prefix.len()]`, tokens whose prefix
+/// True if `token` starts with the ASCII prefix `prefix`, case-insensitively.
+/// Char-boundary safe: unlike `&token[..prefix.len()]`, tokens whose prefix
 /// region ends inside a multi-byte character (e. g. `1µ`, R12) do not panic.
-fn starts_with_prefix_ignore_ascii_case(tok: &str, prefix: &str) -> bool {
-    let mut tok = tok.chars().map(|c| c.to_ascii_lowercase());
+fn starts_with_prefix_ignore_ascii_case(token: &str, prefix: &str) -> bool {
+    let mut token = token.chars().map(|c| c.to_ascii_lowercase());
     prefix
         .chars()
         .map(|c| c.to_ascii_lowercase())
-        .all(|c| tok.next() == Some(c))
+        .all(|c| token.next() == Some(c))
 }
 
 /// True for the `m=<m>` multiplier token (any case).
-fn is_multiplier(tok: &str) -> bool {
-    starts_with_prefix_ignore_ascii_case(tok, "m=")
+fn is_multiplier(token: &str) -> bool {
+    starts_with_prefix_ignore_ascii_case(token, "m=")
 }
 
 /// The device prefix (case-insensitive) and the name remainder. From T1b
 /// the name part may contain `.` (flattened instance chains, e.g.
 /// `R.x1.R1`).
-fn classify(name: &str) -> Option<(DevPrefix, String)> {
+fn classify(name: &str) -> Option<(DevicePrefix, String)> {
     let mut chars = name.chars();
     let first = chars.next()?;
     let tail: String = chars.collect();
@@ -1404,20 +1411,20 @@ fn classify(name: &str) -> Option<(DevPrefix, String)> {
         return None;
     }
     let prefix = match first.to_ascii_lowercase() {
-        'r' => DevPrefix::Lin(ElementKind::R),
-        'c' => DevPrefix::Lin(ElementKind::C),
-        'l' => DevPrefix::Lin(ElementKind::L),
-        'v' => DevPrefix::Lin(ElementKind::V),
-        'i' => DevPrefix::Lin(ElementKind::I),
-        'd' => DevPrefix::Diode,
-        'q' => DevPrefix::Bjt,
-        'j' => DevPrefix::Jfet,
-        's' => DevPrefix::Switch,
-        'h' => DevPrefix::Cvcs,
-        'e' => DevPrefix::Vvcs,
-        'g' => DevPrefix::Vccs,
-        'f' => DevPrefix::Cccs,
-        'k' => DevPrefix::Mutual,
+        'r' => DevicePrefix::Lin(ElementKind::R),
+        'c' => DevicePrefix::Lin(ElementKind::C),
+        'l' => DevicePrefix::Lin(ElementKind::L),
+        'v' => DevicePrefix::Lin(ElementKind::V),
+        'i' => DevicePrefix::Lin(ElementKind::I),
+        'd' => DevicePrefix::Diode,
+        'q' => DevicePrefix::Bjt,
+        'j' => DevicePrefix::Jfet,
+        's' => DevicePrefix::Switch,
+        'h' => DevicePrefix::Cvcs,
+        'e' => DevicePrefix::Vvcs,
+        'g' => DevicePrefix::Vccs,
+        'f' => DevicePrefix::Cccs,
+        'k' => DevicePrefix::Mutual,
         _ => return None,
     };
     Some((prefix, tail))
@@ -1426,29 +1433,29 @@ fn classify(name: &str) -> Option<(DevPrefix, String)> {
 /// True for a subcircuit-instance token (T1b): an `x`/`X` prefix with a
 /// non-empty name remainder. Invalid `x`-tokens (a bare `x`, a dotted
 /// name) are not instance lines; they fall through as device lines.
-fn is_inst_token(tok: &str) -> bool {
-    let Some(first) = tok.chars().next() else {
+fn is_inst_token(token: &str) -> bool {
+    let Some(first) = token.chars().next() else {
         return false;
     };
     (first == 'x' || first == 'X')
-        && tok.len() > first.len_utf8()
-        && tok[first.len_utf8()..]
+        && token.len() > first.len_utf8()
+        && token[first.len_utf8()..]
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// The device-name rename of an expanded instance (T1b; C
 /// `translate_inst_name`, `subckt.c:1156`): a token whose first character
-/// is `x`/`X` (an instance line) becomes `<chain>.<token>`; any other
-/// token becomes `<firstchar>.<chain>.<token>`.
-fn inst_rename(tok: &str, chain: &str) -> String {
-    let Some(first) = tok.chars().next() else {
-        return tok.to_string();
+/// is `x`/`X` (an instance line) becomes `<chain>.<tok>`; any other
+/// token becomes `<firstchar>.<chain>.<tok>`.
+fn inst_rename(token: &str, chain: &str) -> String {
+    let Some(first) = token.chars().next() else {
+        return token.to_string();
     };
     if first == 'x' || first == 'X' {
-        format!("{chain}.{tok}")
+        format!("{chain}.{token}")
     } else {
-        format!("{first}.{chain}.{tok}")
+        format!("{first}.{chain}.{token}")
     }
 }
 
@@ -1456,65 +1463,74 @@ fn inst_rename(tok: &str, chain: &str) -> String {
 /// and `gettrans`, `subckt.c:1132/1664`): ground `0`/`gnd` is never
 /// renamed (checked first), then the formal-port mapping, then the chain
 /// prefix.
-fn rename_node(tok: &str, chain: &str, port_map: &[(String, String)]) -> String {
-    if tok == "0" || tok == "gnd" {
-        return tok.to_string();
+fn rename_node(token: &str, chain: &str, port_map: &[(String, String)]) -> String {
+    if token == "0" || token == "gnd" {
+        return token.to_string();
     }
-    if let Some((_, actual)) = port_map.iter().find(|(formal, _)| formal == tok) {
+    if let Some((_, actual)) = port_map.iter().find(|(formal, _)| formal == token) {
         return actual.clone();
     }
     if chain.is_empty() {
-        return tok.to_string();
+        return token.to_string();
     }
-    format!("{chain}.{tok}")
+    format!("{chain}.{token}")
 }
 
 /// Validate a node token; the exact lowercase alias `gnd` maps to `0`.
 ///
 /// Node names are `[A-Za-z0-9_.]` (case-sensitive); a name that is also a
 /// valid device name is allowed — ngspice keeps the namespaces separate.
-fn node(tok: &str, line: u32) -> Result<NodeRef> {
-    if tok == "0" || tok == "gnd" {
+fn node(token: &str, line: u32) -> Result<NodeRef> {
+    if token == "0" || token == "gnd" {
         return Ok(NodeRef::Ground);
     }
-    let ok = tok
+    let ok = token
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
     if !ok {
-        return Err(Error::at(format!("invalid node name '{tok}'"), line));
+        return Err(Error::at(format!("invalid node name '{token}'"), line));
     }
-    Ok(NodeRef::Named(tok.to_string()))
+    Ok(NodeRef::Named(token.to_string()))
 }
 
 /// Handle one device line.
 fn device(
-    c: &mut Circuit,
+    circuit: &mut Circuit,
     seen: &mut HashSet<String>,
     models: &[Model],
-    pm: &Pm,
-    s: &Stmt,
+    param_ctx: &ParamContext,
+    stmt: &Statement,
 ) -> Result<()> {
-    let name = &s.first;
+    let name = &stmt.first;
     let Some((prefix, tail)) = classify(name) else {
-        return Err(Error::at(format!("unrecognized device '{name}'"), s.line));
+        return Err(Error::at(
+            format!("unrecognized device '{name}'"),
+            stmt.line,
+        ));
     };
     if tail.is_empty() {
-        return Err(Error::at(format!("unrecognized device '{name}'"), s.line));
+        return Err(Error::at(
+            format!("unrecognized device '{name}'"),
+            stmt.line,
+        ));
     }
     if !seen.insert(name.clone()) {
-        return Err(Error::at(format!("duplicate device name '{name}'"), s.line));
+        return Err(Error::at(
+            format!("duplicate device name '{name}'"),
+            stmt.line,
+        ));
     }
     match prefix {
-        DevPrefix::Lin(kind) => device_lin(c, kind, name, pm, s),
-        DevPrefix::Diode => device_diode(c, name, models, pm, s),
-        DevPrefix::Bjt => device_bjt(c, name, models, pm, s),
-        DevPrefix::Jfet => device_jfet(c, name, models, pm, s),
-        DevPrefix::Switch => device_switch(c, name, models, pm, s),
-        DevPrefix::Cvcs => device_cvcs(c, name, pm, s),
-        DevPrefix::Vvcs => device_vvcs(c, name, pm, s),
-        DevPrefix::Vccs => device_vccs(c, name, pm, s),
-        DevPrefix::Cccs => device_cccs(c, name, pm, s),
-        DevPrefix::Mutual => device_mutual(c, name, pm, s),
+        DevicePrefix::Lin(kind) => device_lin(circuit, kind, name, param_ctx, stmt),
+        DevicePrefix::Diode => device_diode(circuit, name, models, param_ctx, stmt),
+        DevicePrefix::Bjt => device_bjt(circuit, name, models, param_ctx, stmt),
+        DevicePrefix::Jfet => device_jfet(circuit, name, models, param_ctx, stmt),
+        DevicePrefix::Switch => device_switch(circuit, name, models, param_ctx, stmt),
+        DevicePrefix::Cvcs => device_cvcs(circuit, name, param_ctx, stmt),
+        DevicePrefix::Vvcs => device_vvcs(circuit, name, param_ctx, stmt),
+        DevicePrefix::Vccs => device_vccs(circuit, name, param_ctx, stmt),
+        DevicePrefix::Cccs => device_cccs(circuit, name, param_ctx, stmt),
+        DevicePrefix::Mutual => device_mutual(circuit, name, param_ctx, stmt),
     }
 }
 
@@ -1527,25 +1543,30 @@ fn device(
 /// a user decision diverging from C's warn-only check; the `k` parse runs
 /// before the inductor-count check, so `K1 L1 L2` reports
 /// `invalid value 'L2'` (docs "R16" in `netlist-subset.md`).
-fn device_mutual(c: &mut Circuit, name: &str, pm: &Pm, s: &Stmt) -> Result<()> {
+fn device_mutual(
+    circuit: &mut Circuit,
+    name: &str,
+    param_ctx: &ParamContext,
+    stmt: &Statement,
+) -> Result<()> {
     let invalid_line = || {
         Error::at(
-            format!("not a valid device line: '{}'", rejoin(name, &s.rest)),
-            s.line,
+            format!("not a valid device line: '{}'", rejoin(name, &stmt.rest)),
+            stmt.line,
         )
     };
-    if s.rest.len() < 2 {
+    if stmt.rest.len() < 2 {
         return Err(invalid_line());
     }
-    let n = s.rest.len() - 1;
-    let k = pm.value(&s.rest[n], s.line)?;
+    let n = stmt.rest.len() - 1;
+    let k = param_ctx.value(&stmt.rest[n], stmt.line)?;
     if !(-1.0..=1.0).contains(&k) {
         return Err(Error::at(
             format!(
                 "{name}: coupling coefficient '{}' out of range (-1..1)",
-                s.rest[n]
+                stmt.rest[n]
             ),
-            s.line,
+            stmt.line,
         ));
     }
     if n < 2 {
@@ -1554,58 +1575,67 @@ fn device_mutual(c: &mut Circuit, name: &str, pm: &Pm, s: &Stmt) -> Result<()> {
     }
     // Duplicate check (decision 2026-12-06), after the range check so
     // `K1 L1 L1 1.5` still reports the range error first.
-    for (i, ind) in s.rest[..n].iter().enumerate() {
-        if s.rest[..i].contains(ind) {
+    for (i, ind) in stmt.rest[..n].iter().enumerate() {
+        if stmt.rest[..i].contains(ind) {
             return Err(Error::at(
                 format!("{name}: duplicate inductor reference '{ind}'"),
-                s.line,
+                stmt.line,
             ));
         }
     }
-    c.devices.push(Device::Mutual(Mutual {
+    circuit.devices.push(Device::Mutual(Mutual {
         name: name.to_string(),
-        inds: s.rest[..n].to_vec(),
+        inds: stmt.rest[..n].to_vec(),
         k,
     }));
     Ok(())
 }
 
 /// Handle one linear (S1) device line.
-fn device_lin(c: &mut Circuit, kind: ElementKind, name: &str, pm: &Pm, s: &Stmt) -> Result<()> {
-    if s.rest.iter().any(|t| is_multiplier(t)) {
-        return Err(Error::at("multiplier 'm=' is not yet implemented", s.line));
-    }
-    if s.rest.len() < 2 {
+fn device_lin(
+    circuit: &mut Circuit,
+    kind: ElementKind,
+    name: &str,
+    param_ctx: &ParamContext,
+    stmt: &Statement,
+) -> Result<()> {
+    if stmt.rest.iter().any(|t| is_multiplier(t)) {
         return Err(Error::at(
-            format!("not a valid device line: '{}'", rejoin(name, &s.rest)),
-            s.line,
+            "multiplier 'm=' is not yet implemented",
+            stmt.line,
         ));
     }
-    let node_a = node(&s.rest[0], s.line)?;
-    let node_b = node(&s.rest[1], s.line)?;
+    if stmt.rest.len() < 2 {
+        return Err(Error::at(
+            format!("not a valid device line: '{}'", rejoin(name, &stmt.rest)),
+            stmt.line,
+        ));
+    }
+    let node_a = node(&stmt.rest[0], stmt.line)?;
+    let node_b = node(&stmt.rest[1], stmt.line)?;
 
     match kind {
         ElementKind::R | ElementKind::C => {
-            if let Some(param) = s.rest.iter().find(|t| t.contains('=')) {
+            if let Some(param) = stmt.rest.iter().find(|t| t.contains('=')) {
                 return Err(Error::at(
                     format!("unsupported parameter '{param}' (not yet implemented in stage S1)"),
-                    s.line,
+                    stmt.line,
                 ));
             }
-            if s.rest.len() != 3 {
+            if stmt.rest.len() != 3 {
                 return Err(Error::at(
-                    format!("not a valid device line: '{}'", rejoin(name, &s.rest)),
-                    s.line,
+                    format!("not a valid device line: '{}'", rejoin(name, &stmt.rest)),
+                    stmt.line,
                 ));
             }
-            let v = pm.value(&s.rest[2], s.line)?;
+            let v = param_ctx.value(&stmt.rest[2], stmt.line)?;
             if v.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) || !v.is_finite() {
                 return Err(Error::at(
                     format!("{name}: {} value must be > 0", kind.noun()),
-                    s.line,
+                    stmt.line,
                 ));
             }
-            c.devices.push(Device::Lin(Element {
+            circuit.devices.push(Device::Lin(Element {
                 name: name.to_string(),
                 kind,
                 node_a,
@@ -1616,17 +1646,17 @@ fn device_lin(c: &mut Circuit, kind: ElementKind, name: &str, pm: &Pm, s: &Stmt)
             }));
             Ok(())
         }
-        ElementKind::L => device_inductor(c, name, pm, s, node_a, node_b),
+        ElementKind::L => device_inductor(circuit, name, param_ctx, stmt, node_a, node_b),
         ElementKind::V | ElementKind::I => {
-            let p = &s.rest[2..];
+            let p = &stmt.rest[2..];
             if p.is_empty() {
                 return Err(Error::at(
-                    format!("not a valid device line: '{}'", rejoin(name, &s.rest)),
-                    s.line,
+                    format!("not a valid device line: '{}'", rejoin(name, &stmt.rest)),
+                    stmt.line,
                 ));
             }
-            let spec = spec_source(p, pm, s.line)?;
-            c.devices.push(Device::Lin(Element {
+            let spec = spec_source(p, param_ctx, stmt.line)?;
+            circuit.devices.push(Device::Lin(Element {
                 name: name.to_string(),
                 kind,
                 node_a,
@@ -1647,20 +1677,20 @@ fn device_lin(c: &mut Circuit, kind: ElementKind, name: &str, pm: &Pm, s: &Stmt)
 /// S1 error; two `=`-tokens or an `=`-token anywhere other than the 4th slot
 /// is a malformed device line.
 fn device_inductor(
-    c: &mut Circuit,
+    circuit: &mut Circuit,
     name: &str,
-    pm: &Pm,
-    s: &Stmt,
+    param_ctx: &ParamContext,
+    stmt: &Statement,
     node_a: NodeRef,
     node_b: NodeRef,
 ) -> Result<()> {
     let malformed = || {
         Error::at(
-            format!("not a valid device line: '{}'", rejoin(name, &s.rest)),
-            s.line,
+            format!("not a valid device line: '{}'", rejoin(name, &stmt.rest)),
+            stmt.line,
         )
     };
-    let eq_positions: Vec<usize> = s
+    let eq_positions: Vec<usize> = stmt
         .rest
         .iter()
         .enumerate()
@@ -1669,40 +1699,40 @@ fn device_inductor(
         .collect();
     let mut rser = None;
     if eq_positions.is_empty() {
-        if s.rest.len() != 3 {
+        if stmt.rest.len() != 3 {
             return Err(malformed());
         }
     } else {
-        if eq_positions.len() != 1 || eq_positions[0] != 3 || s.rest.len() != 4 {
+        if eq_positions.len() != 1 || eq_positions[0] != 3 || stmt.rest.len() != 4 {
             return Err(malformed());
         }
-        let tok = &s.rest[3];
-        let Some((key, val)) = tok.split_once('=') else {
+        let token = &stmt.rest[3];
+        let Some((key, val)) = token.split_once('=') else {
             return Err(malformed());
         };
         if !key.eq_ignore_ascii_case("rser") {
             return Err(Error::at(
-                format!("unsupported parameter '{tok}' (not yet implemented in stage S1)"),
-                s.line,
+                format!("unsupported parameter '{token}' (not yet implemented in stage S1)"),
+                stmt.line,
             ));
         }
-        let r = pm.value(val, s.line)?;
+        let r = param_ctx.value(val, stmt.line)?;
         if !r.is_finite() || r < 0.0 {
             return Err(Error::at(
                 format!("{name}: Rser value must be >= 0"),
-                s.line,
+                stmt.line,
             ));
         }
         rser = Some(r);
     }
-    let v = pm.value(&s.rest[2], s.line)?;
+    let v = param_ctx.value(&stmt.rest[2], stmt.line)?;
     if v.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) || !v.is_finite() {
         return Err(Error::at(
             format!("{name}: {} value must be > 0", ElementKind::L.noun()),
-            s.line,
+            stmt.line,
         ));
     }
-    c.devices.push(Device::Lin(Element {
+    circuit.devices.push(Device::Lin(Element {
         name: name.to_string(),
         kind: ElementKind::L,
         node_a,
@@ -1724,41 +1754,41 @@ struct SourceSpec {
 /// Parse a source value spec: `<v>` | `DC <v>` | `DC <v> AC <v>` |
 /// `<v> AC <v>` | `AC <v>` (dc value 0), plus the functional-source form
 /// `[DC <v>] FUNC(<args>) [AC <v>]` (evaluated at t = 0 — docs
-/// "Functional sources (t=0 evaluation)"). `pm` enables the `.param`
+/// "Functional sources (t=0 evaluation)"). `param_ctx` enables the `.param`
 /// bare-name substitution of the value tokens (T1a, plus the T1b formal
 /// context).
-fn spec_source(p: &[String], pm: &Pm, line: u32) -> Result<SourceSpec> {
+fn spec_source(p: &[String], param_ctx: &ParamContext, line: u32) -> Result<SourceSpec> {
     let p = group_source_parens(p, line)?;
     if p.iter().any(|t| is_func(t)) {
-        return spec_source_func(&p, pm, line);
+        return spec_source_func(&p, param_ctx, line);
     }
 
     let dc = |t: &str| t.eq_ignore_ascii_case("dc");
     let ac = |t: &str| t.eq_ignore_ascii_case("ac");
     match p.len() {
         1 => Ok(SourceSpec {
-            value: pm.value(&p[0], line)?,
+            value: param_ctx.value(&p[0], line)?,
             ac: None,
         }),
         2 if dc(&p[0]) => Ok(SourceSpec {
-            value: pm.value(&p[1], line)?,
+            value: param_ctx.value(&p[1], line)?,
             ac: None,
         }),
         2 if ac(&p[0]) => Ok(SourceSpec {
             value: 0.0,
-            ac: Some(pm.value(&p[1], line)?),
+            ac: Some(param_ctx.value(&p[1], line)?),
         }),
         3 if dc(&p[0]) && ac(&p[1]) => Ok(SourceSpec {
-            value: pm.value(&p[1], line)?,
-            ac: Some(pm.value(&p[2], line)?),
+            value: param_ctx.value(&p[1], line)?,
+            ac: Some(param_ctx.value(&p[2], line)?),
         }),
         3 if !dc(&p[0]) && !ac(&p[0]) && ac(&p[1]) => Ok(SourceSpec {
-            value: pm.value(&p[0], line)?,
-            ac: Some(pm.value(&p[2], line)?),
+            value: param_ctx.value(&p[0], line)?,
+            ac: Some(param_ctx.value(&p[2], line)?),
         }),
         4 if dc(&p[0]) && ac(&p[2]) => Ok(SourceSpec {
-            value: pm.value(&p[1], line)?,
-            ac: Some(pm.value(&p[3], line)?),
+            value: param_ctx.value(&p[1], line)?,
+            ac: Some(param_ctx.value(&p[3], line)?),
         }),
         _ => Err(source_err(&p, line)),
     }
@@ -1776,11 +1806,11 @@ fn source_err(p: &[String], line: u32) -> Error {
 
 /// True when the token is a functional-source marker: an alphabetic
 /// identifier of length >= 2 followed by `(`.
-fn is_func(tok: &str) -> bool {
-    let Some(open) = tok.find('(') else {
+fn is_func(token: &str) -> bool {
+    let Some(open) = token.find('(') else {
         return false;
     };
-    let name = &tok[..open];
+    let name = &token[..open];
     let mut chars = name.chars().peekable();
     let Some(first) = chars.next() else {
         return false;
@@ -1857,7 +1887,7 @@ fn group_source_parens(p: &[String], line: u32) -> Result<Vec<String>> {
 /// value/function token in any order. Value selection in `.op` (C
 /// `vsrcload.c:75-91`): an explicit `DC <v>` wins; otherwise the function
 /// evaluated at t = 0; otherwise the plain value; otherwise 0.
-fn spec_source_func(p: &[String], pm: &Pm, line: u32) -> Result<SourceSpec> {
+fn spec_source_func(p: &[String], param_ctx: &ParamContext, line: u32) -> Result<SourceSpec> {
     let mut dc_val: Option<f64> = None;
     let mut plain_val: Option<f64> = None;
     let mut func_val: Option<f64> = None;
@@ -1869,25 +1899,25 @@ fn spec_source_func(p: &[String], pm: &Pm, line: u32) -> Result<SourceSpec> {
             if dc_val.is_some() || p.get(i + 1).is_none() {
                 return Err(source_err(p, line));
             }
-            dc_val = Some(pm.value(&p[i + 1], line)?);
+            dc_val = Some(param_ctx.value(&p[i + 1], line)?);
             i += 2;
         } else if t.eq_ignore_ascii_case("ac") {
             if ac_val.is_some() || p.get(i + 1).is_none() {
                 return Err(source_err(p, line));
             }
-            ac_val = Some(pm.value(&p[i + 1], line)?);
+            ac_val = Some(param_ctx.value(&p[i + 1], line)?);
             i += 2;
         } else if is_func(t) {
             if func_val.is_some() {
                 return Err(source_err(p, line));
             }
-            func_val = Some(eval_source_function(t, pm, line)?);
+            func_val = Some(eval_source_function(t, param_ctx, line)?);
             i += 1;
         } else {
             if plain_val.is_some() {
                 return Err(source_err(p, line));
             }
-            plain_val = Some(pm.value(t, line)?);
+            plain_val = Some(param_ctx.value(t, line)?);
             i += 1;
         }
     }
@@ -1904,12 +1934,12 @@ fn spec_source_func(p: &[String], pm: &Pm, line: u32) -> Result<SourceSpec> {
 
 /// Evaluate a transient source function at **t = 0** (C `vsrcload.c:91-377`
 /// with `time = 0` from lines 85-86), using the t = 0 divergence defaults
-/// recorded in docs "Functional sources (t=0 evaluation)". `tok` is the
+/// recorded in docs "Functional sources (t=0 evaluation)". `token` is the
 /// regrouped token `NAME(arg arg ...)`; argument tokens follow the normal
 /// value rules (`.param`/`{param}` substitution).
-fn eval_source_function(tok: &str, pm: &Pm, line: u32) -> Result<f64> {
-    let open = tok.find('(').unwrap_or(tok.len());
-    let name = &tok[..open];
+fn eval_source_function(token: &str, param_ctx: &ParamContext, line: u32) -> Result<f64> {
+    let open = token.find('(').unwrap_or(token.len());
+    let name = &token[..open];
     let upper = name.to_ascii_uppercase();
     // Name resolution first (C matches the function name, then checks the
     // coefficient count per case, `vsrcpar.c:85-184`).
@@ -1919,10 +1949,12 @@ fn eval_source_function(tok: &str, pm: &Pm, line: u32) -> Result<f64> {
     ) {
         return Err(Error::at(format!("unknown source function '{name}'"), line));
     }
-    let inner = tok.get(open + 1..tok.len().saturating_sub(1)).unwrap_or("");
+    let inner = token
+        .get(open + 1..token.len().saturating_sub(1))
+        .unwrap_or("");
     let mut args: Vec<f64> = Vec::new();
     for a in inner.split_whitespace() {
-        args.push(pm.value(a, line)?);
+        args.push(param_ctx.value(a, line)?);
     }
     if args.len() < 2 {
         return Err(Error::at(
@@ -2036,46 +2068,52 @@ fn eval_source_function(tok: &str, pm: &Pm, line: u32) -> Result<f64> {
 
 /// Split a parameter token into (bare name, inline value part). A leading
 /// `=` (index 0) makes the whole token the name (it is then rule 4/5).
-fn split_tok(tok: &str) -> (&str, Option<&str>) {
-    match tok.find('=') {
-        Some(0) => (tok, None),
-        Some(i) => (&tok[..i], Some(&tok[i + 1..])),
-        None => (tok, None),
+fn split_token(token: &str) -> (&str, Option<&str>) {
+    match token.find('=') {
+        Some(0) => (token, None),
+        Some(i) => (&token[..i], Some(&token[i + 1..])),
+        None => (token, None),
     }
 }
 
 /// A cursor over the parameter tokens of one line.
-struct Toks<'a> {
-    toks: &'a [String],
+struct Tokens<'a> {
+    tokens: &'a [String],
     i: usize,
     line: u32,
     line_str: String,
     kind: LineKind,
     /// The value-lookup context (`.param` substitution, T1a; the T1b
     /// formal context).
-    pm: &'a Pm<'a>,
+    param_ctx: &'a ParamContext<'a>,
 }
 
-impl<'a> Toks<'a> {
-    fn new(toks: &'a [String], line: u32, line_str: &str, kind: LineKind, pm: &'a Pm<'a>) -> Self {
+impl<'a> Tokens<'a> {
+    fn new(
+        tokens: &'a [String],
+        line: u32,
+        line_str: &str,
+        kind: LineKind,
+        param_ctx: &'a ParamContext<'a>,
+    ) -> Self {
         Self {
-            toks,
+            tokens,
             i: 0,
             line,
             line_str: line_str.to_string(),
             kind,
-            pm,
+            param_ctx,
         }
     }
 
     /// The next token without consuming it.
     fn peek(&self) -> Option<&'a str> {
-        self.toks.get(self.i).map(|s| s.as_str())
+        self.tokens.get(self.i).map(|token| token.as_str())
     }
 
     /// Consume the current token (after `peek` matched it).
     fn advance(&mut self) {
-        if self.i < self.toks.len() {
+        if self.i < self.tokens.len() {
             self.i += 1;
         }
     }
@@ -2085,14 +2123,14 @@ impl<'a> Toks<'a> {
     /// next token is a malformed line.
     fn real(&mut self, inline: Option<&str>) -> Result<f64> {
         if let Some(v) = inline {
-            return self.pm.value(v, self.line);
+            return self.param_ctx.value(v, self.line);
         }
-        if self.i >= self.toks.len() {
+        if self.i >= self.tokens.len() {
             return Err(missing_value_err(self.kind, &self.line_str, self.line));
         }
-        let t = self.toks[self.i].as_str();
+        let t = self.tokens[self.i].as_str();
         self.i += 1;
-        self.pm.value(t, self.line)
+        self.param_ctx.value(t, self.line)
     }
 
     /// The value of an integer parameter: parsed as a real (units allowed)
@@ -2106,9 +2144,9 @@ impl<'a> Toks<'a> {
 
 /// A flag with an attached value: the value is parsed as a real (units
 /// allowed, `.param` substitution, T1a) and discarded; the flag is set.
-fn flag_value(inline: Option<&str>, pm: &Pm, line: u32) -> Result<()> {
+fn flag_value(inline: Option<&str>, param_ctx: &ParamContext, line: u32) -> Result<()> {
     if let Some(v) = inline {
-        pm.value(v, line)?;
+        param_ctx.value(v, line)?;
     }
     Ok(())
 }
@@ -2134,19 +2172,25 @@ fn missing_value_err(kind: LineKind, line_str: &str, line: u32) -> Error {
 }
 
 /// Model-line rules 4 and 5 (the full token as written is quoted).
-fn model_rule45(tok: &str, bare: &str, rule4: &[&str], line: u32) -> Error {
+fn model_rule45(token: &str, bare: &str, rule4: &[&str], line: u32) -> Error {
     if rule4.contains(&bare) {
-        Error::at(format!("parameter '{tok}' not supported in stage S2"), line)
+        Error::at(
+            format!("parameter '{token}' not supported in stage S2"),
+            line,
+        )
     } else {
-        Error::at(format!("unrecognized parameter '{tok}'"), line)
+        Error::at(format!("unrecognized parameter '{token}'"), line)
     }
 }
 
 /// Instance-line rules 2 and 3: rule 2 quotes the full token as written,
 /// rule 3 the bare name.
-fn inst_rule45(tok: &str, bare: &str, rule4: &[&str], line: u32) -> Error {
+fn inst_rule45(token: &str, bare: &str, rule4: &[&str], line: u32) -> Error {
     if rule4.contains(&bare) {
-        Error::at(format!("parameter '{tok}' not supported in stage S2"), line)
+        Error::at(
+            format!("parameter '{token}' not supported in stage S2"),
+            line,
+        )
     } else {
         Error::at(format!("unknown instance parameter '{bare}'"), line)
     }
@@ -2175,7 +2219,7 @@ fn parse_model(
     rest: &[String],
     line: u32,
     opts: &Options,
-    pm: &Pm,
+    param_ctx: &ParamContext,
     warnings: &mut Vec<String>,
 ) -> Result<ModelDef> {
     let Some(typ_tok) = rest.first() else {
@@ -2184,12 +2228,20 @@ fn parse_model(
     // The type token matches case-insensitively (R7, divergence from the C
     // `strcmp`); sub-parsers and error messages get the token as written.
     match typ_tok.to_ascii_lowercase().as_str() {
-        "d" => parse_model_diode(name, typ_tok.as_str(), &rest[1..], line, pm),
-        "npn" | "pnp" => {
-            parse_model_bjt(typ_tok.as_str(), name, &rest[1..], line, opts, pm, warnings)
+        "d" => parse_model_diode(name, typ_tok.as_str(), &rest[1..], line, param_ctx),
+        "npn" | "pnp" => parse_model_bjt(
+            typ_tok.as_str(),
+            name,
+            &rest[1..],
+            line,
+            opts,
+            param_ctx,
+            warnings,
+        ),
+        "njf" | "pjf" => {
+            parse_model_jfet(typ_tok.as_str(), name, &rest[1..], line, opts, param_ctx)
         }
-        "njf" | "pjf" => parse_model_jfet(typ_tok.as_str(), name, &rest[1..], line, opts, pm),
-        "sw" => parse_model_switch(name, typ_tok.as_str(), &rest[1..], line, pm),
+        "sw" => parse_model_switch(name, typ_tok.as_str(), &rest[1..], line, param_ctx),
         _ => Err(Error::at(format!("unknown model type '{typ_tok}'"), line)),
     }
 }
@@ -2200,50 +2252,50 @@ fn parse_model_diode(
     type_tok: &str,
     params: &[String],
     line: u32,
-    pm: &Pm,
+    param_ctx: &ParamContext,
 ) -> Result<ModelDef> {
     let line_str = rejoin(&format!("{name} {type_tok}"), params);
     let mut d = DiodeModel::s2_defaults();
     let mut level: Option<i32> = None;
-    let mut toks = Toks::new(params, line, &line_str, LineKind::Model, pm);
-    while let Some(tok) = toks.peek() {
-        let (bare, inline) = split_tok(tok);
-        toks.advance();
+    let mut tokens = Tokens::new(params, line, &line_str, LineKind::Model, param_ctx);
+    while let Some(token) = tokens.peek() {
+        let (bare, inline) = split_token(token);
+        tokens.advance();
         // Parameter names match case-insensitively (R7); rule 4/5 errors
-        // still quote the token as written (`model_rule45` takes `tok`).
+        // still quote the token as written (`model_rule45` takes `token`).
         let bare_lc = bare.to_ascii_lowercase();
         match bare_lc.as_str() {
-            "d" => flag_value(inline, pm, line)?,
-            "is" | "js" => d.is = toks.real(inline)?,
-            "n" => d.n = toks.real(inline)?,
-            "mj" | "m" => d.mj = toks.real(inline)?,
-            "vj" | "pb" => d.vj = toks.real(inline)?,
-            "cjo" | "cj0" | "cj" => d.cjo = toks.real(inline)?,
-            "rs" => d.rs = toks.real(inline)?,
-            "tt" => d.tt = toks.real(inline)?,
-            "eg" => d.eg = toks.real(inline)?,
-            "xti" => d.xti = toks.real(inline)?,
-            "tnom" | "tref" => d.tnom = toks.real(inline)? + C_TO_K,
-            "nbv" | "nz" => d.nbv = Some(toks.real(inline)?),
-            "bv" | "vb" | "vrb" | "var" => d.bv = Some(toks.real(inline)?),
-            "ibv" | "ib" => d.ibv = toks.real(inline)?,
-            "ikf" | "ik" => d.ikf = Some(toks.real(inline)?),
-            "ikr" => d.ikr = Some(toks.real(inline)?),
-            "area" => d.area = toks.real(inline)?,
-            "pj" => d.pj = toks.real(inline)?,
-            "fc" => d.fc = toks.real(inline)?,
+            "d" => flag_value(inline, param_ctx, line)?,
+            "is" | "js" => d.is = tokens.real(inline)?,
+            "n" => d.n = tokens.real(inline)?,
+            "mj" | "m" => d.mj = tokens.real(inline)?,
+            "vj" | "pb" => d.vj = tokens.real(inline)?,
+            "cjo" | "cj0" | "cj" => d.cjo = tokens.real(inline)?,
+            "rs" => d.rs = tokens.real(inline)?,
+            "tt" => d.tt = tokens.real(inline)?,
+            "eg" => d.eg = tokens.real(inline)?,
+            "xti" => d.xti = tokens.real(inline)?,
+            "tnom" | "tref" => d.tnom = tokens.real(inline)? + C_TO_K,
+            "nbv" | "nz" => d.nbv = Some(tokens.real(inline)?),
+            "bv" | "vb" | "vrb" | "var" => d.bv = Some(tokens.real(inline)?),
+            "ibv" | "ib" => d.ibv = tokens.real(inline)?,
+            "ikf" | "ik" => d.ikf = Some(tokens.real(inline)?),
+            "ikr" => d.ikr = Some(tokens.real(inline)?),
+            "area" => d.area = tokens.real(inline)?,
+            "pj" => d.pj = tokens.real(inline)?,
+            "fc" => d.fc = tokens.real(inline)?,
             "level" => {
-                let v = toks.real(inline)?;
+                let v = tokens.real(inline)?;
                 if level.is_none() {
                     level = Some(level_from_value(v));
                 }
             }
-            "ic" => set_first(&mut d.def_ic, toks.real(inline)?),
+            "ic" => set_first(&mut d.def_ic, tokens.real(inline)?),
             "off" => {
-                flag_value(inline, pm, line)?;
+                flag_value(inline, param_ctx, line)?;
                 d.def_off = true;
             }
-            _ => return Err(model_rule45(tok, &bare_lc, DIODE_MODEL_RULE4, line)),
+            _ => return Err(model_rule45(token, &bare_lc, DIODE_MODEL_RULE4, line)),
         }
     }
     // C warns on stderr and disables the knee correction; rgspice: hard
@@ -2274,7 +2326,7 @@ fn parse_model_bjt(
     params: &[String],
     line: u32,
     opts: &Options,
-    pm: &Pm,
+    param_ctx: &ParamContext,
     warnings: &mut Vec<String>,
 ) -> Result<ModelDef> {
     let line_str = rejoin(&format!("{name} {type_tok}"), params);
@@ -2286,92 +2338,92 @@ fn parse_model_bjt(
     let mut m = BjtModel::s2_defaults(type_, opts.tnom);
     let mut level: Option<i32> = None;
     let mut subs_raw: Option<i32> = None;
-    let mut toks = Toks::new(params, line, &line_str, LineKind::Model, pm);
-    while let Some(tok) = toks.peek() {
-        let (bare, inline) = split_tok(tok);
-        toks.advance();
-        // Parameter names match case-insensitively (R7); errors quote `tok`.
+    let mut tokens = Tokens::new(params, line, &line_str, LineKind::Model, param_ctx);
+    while let Some(token) = tokens.peek() {
+        let (bare, inline) = split_token(token);
+        tokens.advance();
+        // Parameter names match case-insensitively (R7); errors quote `token`.
         let bare_lc = bare.to_ascii_lowercase();
         match bare_lc.as_str() {
             "npn" => {
-                flag_value(inline, pm, line)?;
+                flag_value(inline, param_ctx, line)?;
                 type_ = 1;
             }
             "pnp" => {
-                flag_value(inline, pm, line)?;
+                flag_value(inline, param_ctx, line)?;
                 type_ = -1;
             }
-            "subs" => subs_raw = Some(toks.int(inline)?),
-            "tnom" | "tref" => m.tnom = toks.real(inline)? + C_TO_K,
-            "is" => m.is = toks.real(inline)?,
-            "ibe" => m.ibe = Some(toks.real(inline)?),
-            "ibc" => m.ibc = Some(toks.real(inline)?),
-            "bf" => m.bf = toks.real(inline)?,
-            "nf" => m.nf = toks.real(inline)?,
-            "vaf" | "va" => m.vaf = Some(toks.real(inline)?),
-            "ikf" | "ik" => m.ikf = Some(toks.real(inline)?),
-            "ise" | "c2" => m.ise = Some(toks.real(inline)?),
-            "ne" => m.ne = toks.real(inline)?,
-            "br" => m.br = toks.real(inline)?,
-            "nr" => m.nr = toks.real(inline)?,
-            "var" | "vb" => m.var = Some(toks.real(inline)?),
-            "ikr" => m.ikr = Some(toks.real(inline)?),
-            "isc" | "c4" => m.isc = Some(toks.real(inline)?),
-            "nc" => m.nc = toks.real(inline)?,
-            "rb" => m.rb = toks.real(inline)?,
-            "re" => m.re = toks.real(inline)?,
-            "rc" => m.rc = toks.real(inline)?,
-            "cje" => m.cje = toks.real(inline)?,
-            "vje" | "pe" => m.vje = toks.real(inline)?,
-            "mje" | "me" => m.mje = toks.real(inline)?,
-            "tf" => m.tf = toks.real(inline)?,
-            "tr" => m.tr = toks.real(inline)?,
-            "cjc" => m.cjc = toks.real(inline)?,
-            "vjc" | "pc" => m.vjc = toks.real(inline)?,
-            "mjc" | "mc" => m.mjc = toks.real(inline)?,
-            "xcjc" => m.xcjc = toks.real(inline)?,
-            "cjs" | "csub" | "ccs" => m.cjs = toks.real(inline)?,
-            "vjs" | "ps" => m.vjs = toks.real(inline)?,
-            "mjs" | "ms" => m.mjs = toks.real(inline)?,
-            "xtb" => m.xtb = toks.real(inline)?,
-            "eg" => m.eg = toks.real(inline)?,
-            "xti" => m.xti = toks.real(inline)?,
-            "fc" => m.fc = toks.real(inline)?,
-            "iss" => m.iss = Some(toks.real(inline)?),
-            "ns" => m.ns = toks.real(inline)?,
+            "subs" => subs_raw = Some(tokens.int(inline)?),
+            "tnom" | "tref" => m.tnom = tokens.real(inline)? + C_TO_K,
+            "is" => m.is = tokens.real(inline)?,
+            "ibe" => m.ibe = Some(tokens.real(inline)?),
+            "ibc" => m.ibc = Some(tokens.real(inline)?),
+            "bf" => m.bf = tokens.real(inline)?,
+            "nf" => m.nf = tokens.real(inline)?,
+            "vaf" | "va" => m.vaf = Some(tokens.real(inline)?),
+            "ikf" | "ik" => m.ikf = Some(tokens.real(inline)?),
+            "ise" | "c2" => m.ise = Some(tokens.real(inline)?),
+            "ne" => m.ne = tokens.real(inline)?,
+            "br" => m.br = tokens.real(inline)?,
+            "nr" => m.nr = tokens.real(inline)?,
+            "var" | "vb" => m.var = Some(tokens.real(inline)?),
+            "ikr" => m.ikr = Some(tokens.real(inline)?),
+            "isc" | "c4" => m.isc = Some(tokens.real(inline)?),
+            "nc" => m.nc = tokens.real(inline)?,
+            "rb" => m.rb = tokens.real(inline)?,
+            "re" => m.re = tokens.real(inline)?,
+            "rc" => m.rc = tokens.real(inline)?,
+            "cje" => m.cje = tokens.real(inline)?,
+            "vje" | "pe" => m.vje = tokens.real(inline)?,
+            "mje" | "me" => m.mje = tokens.real(inline)?,
+            "tf" => m.tf = tokens.real(inline)?,
+            "tr" => m.tr = tokens.real(inline)?,
+            "cjc" => m.cjc = tokens.real(inline)?,
+            "vjc" | "pc" => m.vjc = tokens.real(inline)?,
+            "mjc" | "mc" => m.mjc = tokens.real(inline)?,
+            "xcjc" => m.xcjc = tokens.real(inline)?,
+            "cjs" | "csub" | "ccs" => m.cjs = tokens.real(inline)?,
+            "vjs" | "ps" => m.vjs = tokens.real(inline)?,
+            "mjs" | "ms" => m.mjs = tokens.real(inline)?,
+            "xtb" => m.xtb = tokens.real(inline)?,
+            "eg" => m.eg = tokens.real(inline)?,
+            "xti" => m.xti = tokens.real(inline)?,
+            "fc" => m.fc = tokens.real(inline)?,
+            "iss" => m.iss = Some(tokens.real(inline)?),
+            "ns" => m.ns = tokens.real(inline)?,
             "nkf" | "nk" => {
-                let v = toks.real(inline)?;
+                let v = tokens.real(inline)?;
                 m.nkf = Some(if v > 1.0 { 1.0 } else { v });
             }
             "tlev" | "tlevc" => {
-                let v = toks.int(inline)?;
+                let v = tokens.int(inline)?;
                 if v != 0 {
                     return Err(Error::at(
-                        format!("parameter '{tok}' must be 0 in stage S2"),
+                        format!("parameter '{token}' must be 0 in stage S2"),
                         line,
                     ));
                 }
             }
             "level" => {
-                let v = toks.real(inline)?;
+                let v = tokens.real(inline)?;
                 if level.is_none() {
                     level = Some(level_from_value(v));
                 }
             }
             "m" => {
-                toks.real(inline)?;
+                tokens.real(inline)?;
             }
-            "area" => set_first(&mut m.def_area, toks.real(inline)?),
-            "areab" => set_first(&mut m.def_areab, toks.real(inline)?),
-            "areac" => set_first(&mut m.def_areac, toks.real(inline)?),
+            "area" => set_first(&mut m.def_area, tokens.real(inline)?),
+            "areab" => set_first(&mut m.def_areab, tokens.real(inline)?),
+            "areac" => set_first(&mut m.def_areac, tokens.real(inline)?),
             "off" => {
-                flag_value(inline, pm, line)?;
+                flag_value(inline, param_ctx, line)?;
                 m.def_off = true;
             }
-            "ic" => set_first(&mut m.def_ic, toks.real(inline)?),
-            "icvbe" => set_first(&mut m.def_icvbe, toks.real(inline)?),
-            "icvce" => set_first(&mut m.def_icvce, toks.real(inline)?),
-            _ => return Err(model_rule45(tok, &bare_lc, BJT_MODEL_RULE4, line)),
+            "ic" => set_first(&mut m.def_ic, tokens.real(inline)?),
+            "icvbe" => set_first(&mut m.def_icvbe, tokens.real(inline)?),
+            "icvce" => set_first(&mut m.def_icvce, tokens.real(inline)?),
+            _ => return Err(model_rule45(token, &bare_lc, BJT_MODEL_RULE4, line)),
         }
     }
 
@@ -2412,7 +2464,7 @@ fn parse_model_jfet(
     params: &[String],
     line: u32,
     opts: &Options,
-    pm: &Pm,
+    param_ctx: &ParamContext,
 ) -> Result<ModelDef> {
     let line_str = rejoin(&format!("{name} {type_tok}"), params);
     let mut type_ = if type_tok.eq_ignore_ascii_case("pjf") {
@@ -2422,66 +2474,66 @@ fn parse_model_jfet(
     };
     let mut m = JfetModel::s2_defaults(type_, opts.tnom);
     let mut level: Option<i32> = None;
-    let mut toks = Toks::new(params, line, &line_str, LineKind::Model, pm);
-    while let Some(tok) = toks.peek() {
-        let (bare, inline) = split_tok(tok);
-        toks.advance();
-        // Parameter names match case-insensitively (R7); errors quote `tok`.
+    let mut tokens = Tokens::new(params, line, &line_str, LineKind::Model, param_ctx);
+    while let Some(token) = tokens.peek() {
+        let (bare, inline) = split_token(token);
+        tokens.advance();
+        // Parameter names match case-insensitively (R7); errors quote `token`.
         let bare_lc = bare.to_ascii_lowercase();
         match bare_lc.as_str() {
             "njf" => {
-                flag_value(inline, pm, line)?;
+                flag_value(inline, param_ctx, line)?;
                 type_ = 1;
             }
             "pjf" => {
-                flag_value(inline, pm, line)?;
+                flag_value(inline, param_ctx, line)?;
                 type_ = -1;
             }
-            "vto" | "vt0" => m.vt0 = toks.real(inline)?,
-            "beta" => m.beta = toks.real(inline)?,
-            "lambda" => m.lambda = toks.real(inline)?,
-            "rd" => m.rd = toks.real(inline)?,
-            "rs" => m.rs = toks.real(inline)?,
-            "pb" => m.pb = toks.real(inline)?,
-            "is" => m.is = toks.real(inline)?,
-            "n" => m.n = toks.real(inline)?,
-            "fc" => m.fc = toks.real(inline)?,
-            "b" => m.b = toks.real(inline)?,
-            "tnom" | "tref" => m.tnom = toks.real(inline)? + C_TO_K,
-            "tcv" => m.tcv = toks.real(inline)?,
-            "vtotc" => m.vtotc = Some(toks.real(inline)?),
-            "bex" => m.bex = toks.real(inline)?,
-            "betatce" => m.betatce = Some(toks.real(inline)?),
-            "xti" => m.xti = Some(toks.real(inline)?),
-            "eg" => m.eg = toks.real(inline)?,
-            "kf" => m.kf = toks.real(inline)?,
-            "af" => m.af = toks.real(inline)?,
-            "nlev" => m.nlev = toks.int(inline)? as f64,
-            "gdsnoi" => m.gdsnoi = toks.real(inline)?,
-            "cgs" => m.cgs = toks.real(inline)?,
-            "cgd" => m.cgd = toks.real(inline)?,
+            "vto" | "vt0" => m.vt0 = tokens.real(inline)?,
+            "beta" => m.beta = tokens.real(inline)?,
+            "lambda" => m.lambda = tokens.real(inline)?,
+            "rd" => m.rd = tokens.real(inline)?,
+            "rs" => m.rs = tokens.real(inline)?,
+            "pb" => m.pb = tokens.real(inline)?,
+            "is" => m.is = tokens.real(inline)?,
+            "n" => m.n = tokens.real(inline)?,
+            "fc" => m.fc = tokens.real(inline)?,
+            "b" => m.b = tokens.real(inline)?,
+            "tnom" | "tref" => m.tnom = tokens.real(inline)? + C_TO_K,
+            "tcv" => m.tcv = tokens.real(inline)?,
+            "vtotc" => m.vtotc = Some(tokens.real(inline)?),
+            "bex" => m.bex = tokens.real(inline)?,
+            "betatce" => m.betatce = Some(tokens.real(inline)?),
+            "xti" => m.xti = Some(tokens.real(inline)?),
+            "eg" => m.eg = tokens.real(inline)?,
+            "kf" => m.kf = tokens.real(inline)?,
+            "af" => m.af = tokens.real(inline)?,
+            "nlev" => m.nlev = tokens.int(inline)? as f64,
+            "gdsnoi" => m.gdsnoi = tokens.real(inline)?,
+            "cgs" => m.cgs = tokens.real(inline)?,
+            "cgd" => m.cgd = tokens.real(inline)?,
             "level" => {
-                let v = toks.real(inline)?;
+                let v = tokens.real(inline)?;
                 if level.is_none() {
                     level = Some(level_from_value(v));
                 }
             }
             // Rule 2 (accepted, discarded — C discards `m` on model lines).
             "m" => {
-                toks.real(inline)?;
+                tokens.real(inline)?;
             }
             // Rule 3: instance defaults (first occurrence wins).
-            "area" => set_first(&mut m.def_area, toks.real(inline)?),
+            "area" => set_first(&mut m.def_area, tokens.real(inline)?),
             "off" => {
-                flag_value(inline, pm, line)?;
+                flag_value(inline, param_ctx, line)?;
                 m.def_off = true;
             }
-            "ic" => set_first(&mut m.def_ic, toks.real(inline)?),
-            "ic-vds" => set_first(&mut m.def_ic_vds, toks.real(inline)?),
-            "ic-vgs" => set_first(&mut m.def_ic_vgs, toks.real(inline)?),
-            "temp" => set_first(&mut m.def_temp, toks.real(inline)?),
-            "dtemp" => set_first(&mut m.def_dtemp, toks.real(inline)?),
-            _ => return Err(model_rule45(tok, &bare_lc, JFET_MODEL_RULE4, line)),
+            "ic" => set_first(&mut m.def_ic, tokens.real(inline)?),
+            "ic-vds" => set_first(&mut m.def_ic_vds, tokens.real(inline)?),
+            "ic-vgs" => set_first(&mut m.def_ic_vgs, tokens.real(inline)?),
+            "temp" => set_first(&mut m.def_temp, tokens.real(inline)?),
+            "dtemp" => set_first(&mut m.def_dtemp, tokens.real(inline)?),
+            _ => return Err(model_rule45(token, &bare_lc, JFET_MODEL_RULE4, line)),
         }
     }
     // Post-loop: final type (last flag wins), then the level dispatch (R8:
@@ -2506,68 +2558,74 @@ fn parse_model_switch(
     type_tok: &str,
     params: &[String],
     line: u32,
-    pm: &Pm,
+    param_ctx: &ParamContext,
 ) -> Result<ModelDef> {
     let line_str = rejoin(&format!("{name} {type_tok}"), params);
     let mut m = SwitchModel::s2_defaults();
-    let mut toks = Toks::new(params, line, &line_str, LineKind::Model, pm);
-    while let Some(tok) = toks.peek() {
-        let (bare, inline) = split_tok(tok);
-        toks.advance();
-        // Parameter names match case-insensitively (R7); errors quote `tok`.
+    let mut tokens = Tokens::new(params, line, &line_str, LineKind::Model, param_ctx);
+    while let Some(token) = tokens.peek() {
+        let (bare, inline) = split_token(token);
+        tokens.advance();
+        // Parameter names match case-insensitively (R7); errors quote `token`.
         let bare_lc = bare.to_ascii_lowercase();
         match bare_lc.as_str() {
-            "sw" => flag_value(inline, pm, line)?,
-            "vt" => m.vt = toks.real(inline)?,
-            "vh" => m.vh = toks.real(inline)?,
-            "ron" => m.ron = Some(toks.real(inline)?),
-            "roff" => m.roff = Some(toks.real(inline)?),
+            "sw" => flag_value(inline, param_ctx, line)?,
+            "vt" => m.vt = tokens.real(inline)?,
+            "vh" => m.vh = tokens.real(inline)?,
+            "ron" => m.ron = Some(tokens.real(inline)?),
+            "roff" => m.roff = Some(tokens.real(inline)?),
             "level" | "m" => {
-                toks.real(inline)?;
+                tokens.real(inline)?;
             }
             "on" => {
-                flag_value(inline, pm, line)?;
+                flag_value(inline, param_ctx, line)?;
                 set_first_bool(&mut m.def_state, true);
             }
             "off" => {
-                flag_value(inline, pm, line)?;
+                flag_value(inline, param_ctx, line)?;
                 set_first_bool(&mut m.def_state, false);
             }
-            _ => return Err(model_rule45(tok, &bare_lc, SWITCH_MODEL_RULE4, line)),
+            _ => return Err(model_rule45(token, &bare_lc, SWITCH_MODEL_RULE4, line)),
         }
     }
     Ok(ModelDef::Switch(m))
 }
 
 /// Handle one diode line: `Dn n1 n2 <model> [params…]`.
-fn device_diode(c: &mut Circuit, name: &str, models: &[Model], pm: &Pm, s: &Stmt) -> Result<()> {
-    let line_str = rejoin(name, &s.rest);
-    if s.rest.len() < 3 {
+fn device_diode(
+    circuit: &mut Circuit,
+    name: &str,
+    models: &[Model],
+    param_ctx: &ParamContext,
+    stmt: &Statement,
+) -> Result<()> {
+    let line_str = rejoin(name, &stmt.rest);
+    if stmt.rest.len() < 3 {
         return Err(Error::at(
             format!("not a valid device line: '{line_str}'"),
-            s.line,
+            stmt.line,
         ));
     }
-    let node_pos = node(&s.rest[0], s.line)?;
-    let node_neg = node(&s.rest[1], s.line)?;
-    let model_tok = &s.rest[2];
+    let node_pos = node(&stmt.rest[0], stmt.line)?;
+    let node_neg = node(&stmt.rest[1], stmt.line)?;
+    let model_tok = &stmt.rest[2];
     let dm = match models.iter().find(|m| m.name == *model_tok) {
         Some(Model {
             def: ModelDef::Diode(d),
             ..
         }) => d,
-        Some(_) => return Err(Error::at(format!("unknown model '{model_tok}'"), s.line)),
+        Some(_) => return Err(Error::at(format!("unknown model '{model_tok}'"), stmt.line)),
         None => {
             // Undeclared: C reads it as the (3rd) thermal node.
             return Err(Error::at(
                 "diode thermal (3rd) node not supported in stage S2",
-                s.line,
+                stmt.line,
             ));
         }
     };
 
-    let params = &s.rest[3..];
-    let mut toks = Toks::new(params, s.line, &line_str, LineKind::Device, pm);
+    let params = &stmt.rest[3..];
+    let mut tokens = Tokens::new(params, stmt.line, &line_str, LineKind::Device, param_ctx);
     let mut area: Option<f64> = None;
     let mut mv: Option<f64> = None;
     let mut ic: Option<f64> = None;
@@ -2576,35 +2634,36 @@ fn device_diode(c: &mut Circuit, name: &str, models: &[Model], pm: &Pm, s: &Stmt
 
     // Leading value (first token only): the instance area; it overrides an
     // explicit `area=` (which is still parsed and validated).
-    if let Some(t) = toks.peek() {
-        if let Ok(v) = pm.value(t, s.line) {
+    if let Some(t) = tokens.peek() {
+        if let Ok(v) = param_ctx.value(t, stmt.line) {
             leading = Some(v);
-            toks.advance();
+            tokens.advance();
         }
     }
-    while let Some(tok) = toks.peek() {
-        let (bare, inline) = split_tok(tok);
-        toks.advance();
+    while let Some(token) = tokens.peek() {
+        let (bare, inline) = split_token(token);
+        tokens.advance();
         match bare {
-            "area" => area = Some(toks.real(inline)?),
-            "m" => mv = Some(toks.real(inline)?),
-            "ic" => ic = Some(toks.real(inline)?),
+            "area" => area = Some(tokens.real(inline)?),
+            "m" => mv = Some(tokens.real(inline)?),
+            "ic" => ic = Some(tokens.real(inline)?),
             "off" => {
-                flag_value(inline, pm, s.line)?;
+                flag_value(inline, param_ctx, stmt.line)?;
                 off = true;
             }
-            _ => return Err(inst_rule45(tok, bare, DIODE_INST_RULE4, s.line)),
+            _ => return Err(inst_rule45(token, bare, DIODE_INST_RULE4, stmt.line)),
         }
     }
 
     let mut m_val = mv.unwrap_or(1.0);
     if m_val <= 0.0 {
-        c.warnings
+        circuit
+            .warnings
             .push("m must be positive, using 1 instead".to_string());
         m_val = 1.0;
     }
 
-    c.devices.push(Device::Diode(Diode {
+    circuit.devices.push(Device::Diode(Diode {
         name: name.to_string(),
         node_pos,
         node_neg,
@@ -2618,36 +2677,42 @@ fn device_diode(c: &mut Circuit, name: &str, models: &[Model], pm: &Pm, s: &Stmt
 }
 
 /// Handle one BJT line: `Qn n1 n2 n3 [n4] <model> [params…]`.
-fn device_bjt(c: &mut Circuit, name: &str, models: &[Model], pm: &Pm, s: &Stmt) -> Result<()> {
-    let line_str = rejoin(name, &s.rest);
-    if s.rest.len() < 4 {
+fn device_bjt(
+    circuit: &mut Circuit,
+    name: &str,
+    models: &[Model],
+    param_ctx: &ParamContext,
+    stmt: &Statement,
+) -> Result<()> {
+    let line_str = rejoin(name, &stmt.rest);
+    if stmt.rest.len() < 4 {
         return Err(Error::at(
             format!("not a valid device line: '{line_str}'"),
-            s.line,
+            stmt.line,
         ));
     }
-    let node_base = node(&s.rest[0], s.line)?;
-    let node_col = node(&s.rest[1], s.line)?;
-    let node_emit = node(&s.rest[2], s.line)?;
+    let node_base = node(&stmt.rest[0], stmt.line)?;
+    let node_col = node(&stmt.rest[1], stmt.line)?;
+    let node_emit = node(&stmt.rest[2], stmt.line)?;
 
     let (node_subst, model_tok, param_start, bm) =
-        if let Some(m) = models.iter().find(|m| m.name == s.rest[3]) {
+        if let Some(m) = models.iter().find(|m| m.name == stmt.rest[3]) {
             if let ModelDef::Bjt(b) = &m.def {
                 // A declared BJT model is always read as the model
                 // (substrate = gnode).
-                (NodeRef::Ground, s.rest[3].as_str(), 4, b)
+                (NodeRef::Ground, stmt.rest[3].as_str(), 4, b)
             } else {
                 // A declared model of another type: the 4th token is the
                 // substrate node; the 5th must be a BJT model.
-                bjt_subst_and_model(models, &s.rest, &line_str, s.line)?
+                bjt_subst_and_model(models, &stmt.rest, &line_str, stmt.line)?
             }
         } else {
             // An undeclared 4th token: the substrate node.
-            bjt_subst_and_model(models, &s.rest, &line_str, s.line)?
+            bjt_subst_and_model(models, &stmt.rest, &line_str, stmt.line)?
         };
 
-    let params = &s.rest[param_start..];
-    let mut toks = Toks::new(params, s.line, &line_str, LineKind::Device, pm);
+    let params = &stmt.rest[param_start..];
+    let mut tokens = Tokens::new(params, stmt.line, &line_str, LineKind::Device, param_ctx);
     let mut area: Option<f64> = None;
     let mut areab: Option<f64> = None;
     let mut areac: Option<f64> = None;
@@ -2660,33 +2725,33 @@ fn device_bjt(c: &mut Circuit, name: &str, models: &[Model], pm: &Pm, s: &Stmt) 
 
     // Leading value (first token only): the instance area; it overrides an
     // explicit `area=` (which is still parsed and validated).
-    if let Some(t) = toks.peek() {
-        if let Ok(v) = pm.value(t, s.line) {
+    if let Some(t) = tokens.peek() {
+        if let Ok(v) = param_ctx.value(t, stmt.line) {
             leading = Some(v);
-            toks.advance();
+            tokens.advance();
         }
     }
-    while let Some(tok) = toks.peek() {
-        let (bare, inline) = split_tok(tok);
-        toks.advance();
+    while let Some(token) = tokens.peek() {
+        let (bare, inline) = split_token(token);
+        tokens.advance();
         match bare {
-            "area" => area = Some(toks.real(inline)?),
-            "areab" => areab = Some(toks.real(inline)?),
-            "areac" => areac = Some(toks.real(inline)?),
-            "m" => mv = Some(toks.real(inline)?),
+            "area" => area = Some(tokens.real(inline)?),
+            "areab" => areab = Some(tokens.real(inline)?),
+            "areac" => areac = Some(tokens.real(inline)?),
+            "m" => mv = Some(tokens.real(inline)?),
             "off" => {
-                flag_value(inline, pm, s.line)?;
+                flag_value(inline, param_ctx, stmt.line)?;
                 off = true;
             }
-            "ic" => ic = Some(toks.real(inline)?),
-            "icvbe" => icvbe = Some(toks.real(inline)?),
-            "icvce" => icvce = Some(toks.real(inline)?),
-            _ => return Err(inst_rule45(tok, bare, BJT_INST_RULE4, s.line)),
+            "ic" => ic = Some(tokens.real(inline)?),
+            "icvbe" => icvbe = Some(tokens.real(inline)?),
+            "icvce" => icvce = Some(tokens.real(inline)?),
+            _ => return Err(inst_rule45(token, bare, BJT_INST_RULE4, stmt.line)),
         }
     }
 
     let area_val = leading.or(area).or(bm.def_area).unwrap_or(1.0);
-    c.devices.push(Device::Bjt(Bjt {
+    circuit.devices.push(Device::Bjt(Bjt {
         name: name.to_string(),
         node_base,
         node_col,
@@ -2731,29 +2796,35 @@ fn bjt_subst_and_model<'a>(
 }
 
 /// Handle one JFET line: `Jn n_d n_g n_s <model> [params…]` (R8).
-fn device_jfet(c: &mut Circuit, name: &str, models: &[Model], pm: &Pm, s: &Stmt) -> Result<()> {
-    let line_str = rejoin(name, &s.rest);
-    if s.rest.len() < 4 {
+fn device_jfet(
+    circuit: &mut Circuit,
+    name: &str,
+    models: &[Model],
+    param_ctx: &ParamContext,
+    stmt: &Statement,
+) -> Result<()> {
+    let line_str = rejoin(name, &stmt.rest);
+    if stmt.rest.len() < 4 {
         return Err(Error::at(
             format!("not a valid device line: '{line_str}'"),
-            s.line,
+            stmt.line,
         ));
     }
-    let node_drain = node(&s.rest[0], s.line)?;
-    let node_gate = node(&s.rest[1], s.line)?;
-    let node_source = node(&s.rest[2], s.line)?;
-    let model_tok = &s.rest[3];
+    let node_drain = node(&stmt.rest[0], stmt.line)?;
+    let node_gate = node(&stmt.rest[1], stmt.line)?;
+    let node_source = node(&stmt.rest[2], stmt.line)?;
+    let model_tok = &stmt.rest[3];
     // A missing, undeclared, or wrong-type model is one error (R8, recorded
     // divergence: C auto-creates a default model, `inp2j.c`).
     let Some(m) = models.iter().find(|m| m.name == *model_tok) else {
-        return Err(Error::at(format!("unknown model '{model_tok}'"), s.line));
+        return Err(Error::at(format!("unknown model '{model_tok}'"), stmt.line));
     };
     let ModelDef::Jfet(jm) = &m.def else {
-        return Err(Error::at(format!("unknown model '{model_tok}'"), s.line));
+        return Err(Error::at(format!("unknown model '{model_tok}'"), stmt.line));
     };
 
-    let params = &s.rest[4..];
-    let mut toks = Toks::new(params, s.line, &line_str, LineKind::Device, pm);
+    let params = &stmt.rest[4..];
+    let mut tokens = Tokens::new(params, stmt.line, &line_str, LineKind::Device, param_ctx);
     let mut area: Option<f64> = None;
     let mut mv: Option<f64> = None;
     let mut off = false;
@@ -2766,39 +2837,40 @@ fn device_jfet(c: &mut Circuit, name: &str, models: &[Model], pm: &Pm, s: &Stmt)
 
     // Leading value (first token only): the instance area; it overrides an
     // explicit `area=` (which is still parsed and validated).
-    if let Some(t) = toks.peek() {
-        if let Ok(v) = pm.value(t, s.line) {
+    if let Some(t) = tokens.peek() {
+        if let Ok(v) = param_ctx.value(t, stmt.line) {
             leading = Some(v);
-            toks.advance();
+            tokens.advance();
         }
     }
-    while let Some(tok) = toks.peek() {
-        let (bare, inline) = split_tok(tok);
-        toks.advance();
+    while let Some(token) = tokens.peek() {
+        let (bare, inline) = split_token(token);
+        tokens.advance();
         match bare {
-            "area" => area = Some(toks.real(inline)?),
-            "m" => mv = Some(toks.real(inline)?),
+            "area" => area = Some(tokens.real(inline)?),
+            "m" => mv = Some(tokens.real(inline)?),
             "off" => {
-                flag_value(inline, pm, s.line)?;
+                flag_value(inline, param_ctx, stmt.line)?;
                 off = true;
             }
-            "ic" => ic = Some(toks.real(inline)?),
-            "ic-vds" => ic_vds = Some(toks.real(inline)?),
-            "ic-vgs" => ic_vgs = Some(toks.real(inline)?),
-            "temp" => temp = Some(toks.real(inline)?),
-            "dtemp" => dtemp = Some(toks.real(inline)?),
-            _ => return Err(inst_rule45(tok, bare, JFET_INST_RULE4, s.line)),
+            "ic" => ic = Some(tokens.real(inline)?),
+            "ic-vds" => ic_vds = Some(tokens.real(inline)?),
+            "ic-vgs" => ic_vgs = Some(tokens.real(inline)?),
+            "temp" => temp = Some(tokens.real(inline)?),
+            "dtemp" => dtemp = Some(tokens.real(inline)?),
+            _ => return Err(inst_rule45(token, bare, JFET_INST_RULE4, stmt.line)),
         }
     }
 
     let mut m_val = mv.unwrap_or(1.0);
     if m_val <= 0.0 {
-        c.warnings
+        circuit
+            .warnings
             .push("m must be positive, using 1 instead".to_string());
         m_val = 1.0;
     }
 
-    c.devices.push(Device::Jfet(Jfet {
+    circuit.devices.push(Device::Jfet(Jfet {
         name: name.to_string(),
         node_drain,
         node_gate,
@@ -2818,53 +2890,59 @@ fn device_jfet(c: &mut Circuit, name: &str, models: &[Model], pm: &Pm, s: &Stmt)
 }
 
 /// Handle one switch line: `Sn n1 n2 n3 n4 <model> [params…]`.
-fn device_switch(c: &mut Circuit, name: &str, models: &[Model], pm: &Pm, s: &Stmt) -> Result<()> {
-    let line_str = rejoin(name, &s.rest);
-    if s.rest.len() < 5 {
+fn device_switch(
+    circuit: &mut Circuit,
+    name: &str,
+    models: &[Model],
+    param_ctx: &ParamContext,
+    stmt: &Statement,
+) -> Result<()> {
+    let line_str = rejoin(name, &stmt.rest);
+    if stmt.rest.len() < 5 {
         return Err(Error::at(
             format!("not a valid device line: '{line_str}'"),
-            s.line,
+            stmt.line,
         ));
     }
-    let node_pos = node(&s.rest[0], s.line)?;
-    let node_neg = node(&s.rest[1], s.line)?;
-    let node_ctrl_pos = node(&s.rest[2], s.line)?;
-    let node_ctrl_neg = node(&s.rest[3], s.line)?;
-    let model_tok = &s.rest[4];
+    let node_pos = node(&stmt.rest[0], stmt.line)?;
+    let node_neg = node(&stmt.rest[1], stmt.line)?;
+    let node_ctrl_pos = node(&stmt.rest[2], stmt.line)?;
+    let node_ctrl_neg = node(&stmt.rest[3], stmt.line)?;
+    let model_tok = &stmt.rest[4];
     let Some(m) = models.iter().find(|m| m.name == *model_tok) else {
-        return Err(Error::at(format!("unknown model '{model_tok}'"), s.line));
+        return Err(Error::at(format!("unknown model '{model_tok}'"), stmt.line));
     };
     let ModelDef::Switch(sm) = &m.def else {
-        return Err(Error::at(format!("unknown model '{model_tok}'"), s.line));
+        return Err(Error::at(format!("unknown model '{model_tok}'"), stmt.line));
     };
 
-    let params = &s.rest[5..];
-    let mut toks = Toks::new(params, s.line, &line_str, LineKind::Device, pm);
+    let params = &stmt.rest[5..];
+    let mut tokens = Tokens::new(params, stmt.line, &line_str, LineKind::Device, param_ctx);
     let mut state: Option<bool> = None;
 
     // Leading value (first token only): consumed and ignored.
-    if let Some(t) = toks.peek() {
-        if pm.value(t, s.line).is_ok() {
-            toks.advance();
+    if let Some(t) = tokens.peek() {
+        if param_ctx.value(t, stmt.line).is_ok() {
+            tokens.advance();
         }
     }
-    while let Some(tok) = toks.peek() {
-        let (bare, inline) = split_tok(tok);
-        toks.advance();
+    while let Some(token) = tokens.peek() {
+        let (bare, inline) = split_token(token);
+        tokens.advance();
         match bare {
             "on" => {
-                flag_value(inline, pm, s.line)?;
+                flag_value(inline, param_ctx, stmt.line)?;
                 state = Some(true);
             }
             "off" => {
-                flag_value(inline, pm, s.line)?;
+                flag_value(inline, param_ctx, stmt.line)?;
                 state = Some(false);
             }
-            _ => return Err(inst_rule45(tok, bare, SWITCH_INST_RULE4, s.line)),
+            _ => return Err(inst_rule45(token, bare, SWITCH_INST_RULE4, stmt.line)),
         }
     }
 
-    c.devices.push(Device::Switch(Switch {
+    circuit.devices.push(Device::Switch(Switch {
         name: name.to_string(),
         node_pos,
         node_neg,
@@ -2878,31 +2956,36 @@ fn device_switch(c: &mut Circuit, name: &str, models: &[Model], pm: &Pm, s: &Stm
 
 /// Handle one `H` (ccvs) line: `Hn n+ n- cbr gain` (T1a). The control
 /// source `cbr` is resolved in the `resolve_controls` post-pass.
-fn device_cvcs(c: &mut Circuit, name: &str, pm: &Pm, s: &Stmt) -> Result<()> {
-    let line_str = rejoin(name, &s.rest);
-    if s.rest.len() < 3 {
+fn device_cvcs(
+    circuit: &mut Circuit,
+    name: &str,
+    param_ctx: &ParamContext,
+    stmt: &Statement,
+) -> Result<()> {
+    let line_str = rejoin(name, &stmt.rest);
+    if stmt.rest.len() < 3 {
         return Err(Error::at(
             format!("not a valid device line: '{line_str}'"),
-            s.line,
+            stmt.line,
         ));
     }
-    if s.rest.len() == 3 {
-        return Err(Error::at(format!("'{name}': missing gain"), s.line));
+    if stmt.rest.len() == 3 {
+        return Err(Error::at(format!("'{name}': missing gain"), stmt.line));
     }
-    if s.rest.len() > 4 {
+    if stmt.rest.len() > 4 {
         return Err(Error::at(
-            format!("'{name}': unknown parameter '{}'", s.rest[4]),
-            s.line,
+            format!("'{name}': unknown parameter '{}'", stmt.rest[4]),
+            stmt.line,
         ));
     }
-    let node_pos = node(&s.rest[0], s.line)?;
-    let node_neg = node(&s.rest[1], s.line)?;
-    let gain = pm.value(&s.rest[3], s.line)?;
-    c.devices.push(Device::Cvcs(Cvcs {
+    let node_pos = node(&stmt.rest[0], stmt.line)?;
+    let node_neg = node(&stmt.rest[1], stmt.line)?;
+    let gain = param_ctx.value(&stmt.rest[3], stmt.line)?;
+    circuit.devices.push(Device::Cvcs(Cvcs {
         name: name.to_string(),
         node_pos,
         node_neg,
-        control: s.rest[2].clone(),
+        control: stmt.rest[2].clone(),
         control_idx: 0, // patched by resolve_controls
         gain,
     }));
@@ -2911,8 +2994,8 @@ fn device_cvcs(c: &mut Circuit, name: &str, pm: &Pm, s: &Stmt) -> Result<()> {
 
 /// True for a `VALUE=` token (R3, LTspice dialect): case-insensitive,
 /// and the `=` must follow the keyword immediately.
-fn value_expr_start(tok: &str) -> bool {
-    starts_with_prefix_ignore_ascii_case(tok, "value=")
+fn value_expression_start(token: &str) -> bool {
+    starts_with_prefix_ignore_ascii_case(token, "value=")
 }
 
 /// Handle one behavioral E/G line with a `VALUE={expr}` expression (R3):
@@ -2922,12 +3005,18 @@ fn value_expr_start(tok: &str) -> bool {
 /// are present, and the body is parsed with the expression grammar (R3
 /// contract). Parameter references are folded scope-resolved at parse
 /// time; only node voltages remain for evaluation.
-fn device_expr(c: &mut Circuit, name: &str, pm: &Pm, s: &Stmt, is_v: bool) -> Result<()> {
-    let node_pos = node(&s.rest[0], s.line)?;
-    let node_neg = node(&s.rest[1], s.line)?;
+fn device_expression(
+    circuit: &mut Circuit,
+    name: &str,
+    param_ctx: &ParamContext,
+    stmt: &Statement,
+    is_v: bool,
+) -> Result<()> {
+    let node_pos = node(&stmt.rest[0], stmt.line)?;
+    let node_neg = node(&stmt.rest[1], stmt.line)?;
     // The caller verified the `VALUE=` prefix; the token is 6 ASCII
     // bytes, so the byte slice is safe.
-    let body = s.rest[2..].join(" ");
+    let body = stmt.rest[2..].join(" ");
     let body = body[6..].trim();
     // Strip the outer `{...}` only when both braces are present.
     let body = body
@@ -2935,46 +3024,50 @@ fn device_expr(c: &mut Circuit, name: &str, pm: &Pm, s: &Stmt, is_v: bool) -> Re
         .and_then(|b| b.strip_suffix('}'))
         .unwrap_or(body);
     if body.is_empty() {
-        return Err(Error::at("missing expression".to_string(), s.line));
+        return Err(Error::at("missing expression".to_string(), stmt.line));
     }
     // Contract (R3 error table): any syntax error surfaces as
     // `invalid expression '<expr>'` with the source line; the parser's
     // own message is kept for the expression unit tests only.
-    let tree =
-        expr::parse(body).map_err(|_| Error::at(format!("invalid expression '{body}'"), s.line))?;
-    let tree = fold_expr_params(&tree, pm, s.line)?;
-    c.devices.push(Device::Expr(ExprSource {
+    let tree = expression::parse(body)
+        .map_err(|_| Error::at(format!("invalid expression '{body}'"), stmt.line))?;
+    let tree = fold_expression_params(&tree, param_ctx, stmt.line)?;
+    circuit.devices.push(Device::Expression(ExpressionSource {
         name: name.to_string(),
         node_pos,
         node_neg,
         is_v,
-        expr: tree,
-        line: s.line,
+        expression: tree,
+        line: stmt.line,
     }));
     Ok(())
 }
 
 /// Replace parameter references in a parsed expression with constants
 /// (R3 contract: scope-resolved at parse time, so evaluation needs
-/// voltages only). The lookup mirrors `Pm::value`: a valueless formal of
+/// voltages only). The lookup mirrors `ParamContext::value`: a valueless formal of
 /// the enclosing instance errors at the `X` line first; otherwise the
 /// name must exist in the current scope — a miss falls back to the
-/// built-in parameters (`expr::builtin_param`, docs "R6 — built-in
+/// built-in parameters (`expression::builtin_param`, docs "R6 — built-in
 /// expression parameters") — else `unknown parameter '<p>' in expression`.
 /// Parameter names are matched case-sensitively (the `pi`/`e` constants
-/// were already folded in `expr::Parser::atom`).
-fn fold_expr_params(tree: &expr::Node, pm: &Pm, line: u32) -> Result<expr::Node> {
-    use expr::Node;
+/// were already folded in `expression::Parser::atom`).
+fn fold_expression_params(
+    tree: &expression::Node,
+    param_ctx: &ParamContext,
+    line: u32,
+) -> Result<expression::Node> {
+    use expression::Node;
     Ok(match tree {
         Node::Param(p) => {
             // Value-position semantics (docs "R3 — source syntax"): the
             // valueless-formal check runs first (error at the `X` line);
             // a name that is not a formal at all is the expression's own
             // unknown-parameter error, not the value-position one.
-            pm.check_valueless(p)?;
-            match pm.params.get(p) {
+            param_ctx.check_valueless(p)?;
+            match param_ctx.params.get(p) {
                 Some(v) => Node::Const(*v),
-                None => match expr::builtin_param(p) {
+                None => match expression::builtin_param(p) {
                     Some(v) => Node::Const(v),
                     None => {
                         return Err(Error::at(
@@ -2985,47 +3078,47 @@ fn fold_expr_params(tree: &expr::Node, pm: &Pm, line: u32) -> Result<expr::Node>
                 },
             }
         }
-        Node::Neg(a) => Node::Neg(Box::new(fold_expr_params(a, pm, line)?)),
+        Node::Neg(a) => Node::Neg(Box::new(fold_expression_params(a, param_ctx, line)?)),
         Node::Plus(a, b) => Node::Plus(
-            Box::new(fold_expr_params(a, pm, line)?),
-            Box::new(fold_expr_params(b, pm, line)?),
+            Box::new(fold_expression_params(a, param_ctx, line)?),
+            Box::new(fold_expression_params(b, param_ctx, line)?),
         ),
         Node::Minus(a, b) => Node::Minus(
-            Box::new(fold_expr_params(a, pm, line)?),
-            Box::new(fold_expr_params(b, pm, line)?),
+            Box::new(fold_expression_params(a, param_ctx, line)?),
+            Box::new(fold_expression_params(b, param_ctx, line)?),
         ),
         Node::Times(a, b) => Node::Times(
-            Box::new(fold_expr_params(a, pm, line)?),
-            Box::new(fold_expr_params(b, pm, line)?),
+            Box::new(fold_expression_params(a, param_ctx, line)?),
+            Box::new(fold_expression_params(b, param_ctx, line)?),
         ),
         Node::Div(a, b) => Node::Div(
-            Box::new(fold_expr_params(a, pm, line)?),
-            Box::new(fold_expr_params(b, pm, line)?),
+            Box::new(fold_expression_params(a, param_ctx, line)?),
+            Box::new(fold_expression_params(b, param_ctx, line)?),
         ),
         Node::Pow(a, b) => Node::Pow(
-            Box::new(fold_expr_params(a, pm, line)?),
-            Box::new(fold_expr_params(b, pm, line)?),
+            Box::new(fold_expression_params(a, param_ctx, line)?),
+            Box::new(fold_expression_params(b, param_ctx, line)?),
         ),
         Node::Cmp { op, a, b } => Node::Cmp {
             op: *op,
-            a: Box::new(fold_expr_params(a, pm, line)?),
-            b: Box::new(fold_expr_params(b, pm, line)?),
+            a: Box::new(fold_expression_params(a, param_ctx, line)?),
+            b: Box::new(fold_expression_params(b, param_ctx, line)?),
         },
         Node::Tern { c, t, e } => Node::Tern {
-            c: Box::new(fold_expr_params(c, pm, line)?),
-            t: Box::new(fold_expr_params(t, pm, line)?),
-            e: Box::new(fold_expr_params(e, pm, line)?),
+            c: Box::new(fold_expression_params(c, param_ctx, line)?),
+            t: Box::new(fold_expression_params(t, param_ctx, line)?),
+            e: Box::new(fold_expression_params(e, param_ctx, line)?),
         },
         Node::If { c, t, e } => Node::If {
-            c: Box::new(fold_expr_params(c, pm, line)?),
-            t: Box::new(fold_expr_params(t, pm, line)?),
-            e: Box::new(fold_expr_params(e, pm, line)?),
+            c: Box::new(fold_expression_params(c, param_ctx, line)?),
+            t: Box::new(fold_expression_params(t, param_ctx, line)?),
+            e: Box::new(fold_expression_params(e, param_ctx, line)?),
         },
         Node::Func { name, args } => Node::Func {
             name: name.clone(),
             args: args
                 .iter()
-                .map(|a| fold_expr_params(a, pm, line))
+                .map(|a| fold_expression_params(a, param_ctx, line))
                 .collect::<Result<Vec<_>>>()?,
         },
         // Constants and node references need no folding.
@@ -3035,38 +3128,43 @@ fn fold_expr_params(tree: &expr::Node, pm: &Pm, line: u32) -> Result<expr::Node>
 
 /// Handle one `E` (vcvs) line: `En n+ n- cpos cneg gain` (T1a) or
 /// `En n+ n- VALUE={expr}` (R3).
-fn device_vvcs(c: &mut Circuit, name: &str, pm: &Pm, s: &Stmt) -> Result<()> {
-    let line_str = rejoin(name, &s.rest);
-    if s.rest.len() < 3 {
+fn device_vvcs(
+    circuit: &mut Circuit,
+    name: &str,
+    param_ctx: &ParamContext,
+    stmt: &Statement,
+) -> Result<()> {
+    let line_str = rejoin(name, &stmt.rest);
+    if stmt.rest.len() < 3 {
         return Err(Error::at(
             format!("not a valid device line: '{line_str}'"),
-            s.line,
+            stmt.line,
         ));
     }
-    if value_expr_start(&s.rest[2]) {
-        return device_expr(c, name, pm, s, true);
+    if value_expression_start(&stmt.rest[2]) {
+        return device_expression(circuit, name, param_ctx, stmt, true);
     }
-    if s.rest.len() < 4 {
+    if stmt.rest.len() < 4 {
         return Err(Error::at(
             format!("not a valid device line: '{line_str}'"),
-            s.line,
+            stmt.line,
         ));
     }
-    if s.rest.len() == 4 {
-        return Err(Error::at(format!("'{name}': missing gain"), s.line));
+    if stmt.rest.len() == 4 {
+        return Err(Error::at(format!("'{name}': missing gain"), stmt.line));
     }
-    if s.rest.len() > 5 {
+    if stmt.rest.len() > 5 {
         return Err(Error::at(
-            format!("'{name}': unknown parameter '{}'", s.rest[5]),
-            s.line,
+            format!("'{name}': unknown parameter '{}'", stmt.rest[5]),
+            stmt.line,
         ));
     }
-    let node_pos = node(&s.rest[0], s.line)?;
-    let node_neg = node(&s.rest[1], s.line)?;
-    let node_ctrl_pos = node(&s.rest[2], s.line)?;
-    let node_ctrl_neg = node(&s.rest[3], s.line)?;
-    let gain = pm.value(&s.rest[4], s.line)?;
-    c.devices.push(Device::Vvcs(Vvcs {
+    let node_pos = node(&stmt.rest[0], stmt.line)?;
+    let node_neg = node(&stmt.rest[1], stmt.line)?;
+    let node_ctrl_pos = node(&stmt.rest[2], stmt.line)?;
+    let node_ctrl_neg = node(&stmt.rest[3], stmt.line)?;
+    let gain = param_ctx.value(&stmt.rest[4], stmt.line)?;
+    circuit.devices.push(Device::Vvcs(Vvcs {
         name: name.to_string(),
         node_pos,
         node_neg,
@@ -3079,38 +3177,43 @@ fn device_vvcs(c: &mut Circuit, name: &str, pm: &Pm, s: &Stmt) -> Result<()> {
 
 /// Handle one `G` (vccs) line: `Gn n+ n- cpos cneg gain` (T1a) or
 /// `Gn n+ n- VALUE={expr}` (R3).
-fn device_vccs(c: &mut Circuit, name: &str, pm: &Pm, s: &Stmt) -> Result<()> {
-    let line_str = rejoin(name, &s.rest);
-    if s.rest.len() < 3 {
+fn device_vccs(
+    circuit: &mut Circuit,
+    name: &str,
+    param_ctx: &ParamContext,
+    stmt: &Statement,
+) -> Result<()> {
+    let line_str = rejoin(name, &stmt.rest);
+    if stmt.rest.len() < 3 {
         return Err(Error::at(
             format!("not a valid device line: '{line_str}'"),
-            s.line,
+            stmt.line,
         ));
     }
-    if value_expr_start(&s.rest[2]) {
-        return device_expr(c, name, pm, s, false);
+    if value_expression_start(&stmt.rest[2]) {
+        return device_expression(circuit, name, param_ctx, stmt, false);
     }
-    if s.rest.len() < 4 {
+    if stmt.rest.len() < 4 {
         return Err(Error::at(
             format!("not a valid device line: '{line_str}'"),
-            s.line,
+            stmt.line,
         ));
     }
-    if s.rest.len() == 4 {
-        return Err(Error::at(format!("'{name}': missing gain"), s.line));
+    if stmt.rest.len() == 4 {
+        return Err(Error::at(format!("'{name}': missing gain"), stmt.line));
     }
-    if s.rest.len() > 5 {
+    if stmt.rest.len() > 5 {
         return Err(Error::at(
-            format!("'{name}': unknown parameter '{}'", s.rest[5]),
-            s.line,
+            format!("'{name}': unknown parameter '{}'", stmt.rest[5]),
+            stmt.line,
         ));
     }
-    let node_pos = node(&s.rest[0], s.line)?;
-    let node_neg = node(&s.rest[1], s.line)?;
-    let node_ctrl_pos = node(&s.rest[2], s.line)?;
-    let node_ctrl_neg = node(&s.rest[3], s.line)?;
-    let gain = pm.value(&s.rest[4], s.line)?;
-    c.devices.push(Device::Vccs(Vccs {
+    let node_pos = node(&stmt.rest[0], stmt.line)?;
+    let node_neg = node(&stmt.rest[1], stmt.line)?;
+    let node_ctrl_pos = node(&stmt.rest[2], stmt.line)?;
+    let node_ctrl_neg = node(&stmt.rest[3], stmt.line)?;
+    let gain = param_ctx.value(&stmt.rest[4], stmt.line)?;
+    circuit.devices.push(Device::Vccs(Vccs {
         name: name.to_string(),
         node_pos,
         node_neg,
@@ -3123,31 +3226,36 @@ fn device_vccs(c: &mut Circuit, name: &str, pm: &Pm, s: &Stmt) -> Result<()> {
 
 /// Handle one `F` (cccs) line: `Fn n+ n- cbr gain` (T1a). The control
 /// source `cbr` is resolved in the `resolve_controls` post-pass.
-fn device_cccs(c: &mut Circuit, name: &str, pm: &Pm, s: &Stmt) -> Result<()> {
-    let line_str = rejoin(name, &s.rest);
-    if s.rest.len() < 3 {
+fn device_cccs(
+    circuit: &mut Circuit,
+    name: &str,
+    param_ctx: &ParamContext,
+    stmt: &Statement,
+) -> Result<()> {
+    let line_str = rejoin(name, &stmt.rest);
+    if stmt.rest.len() < 3 {
         return Err(Error::at(
             format!("not a valid device line: '{line_str}'"),
-            s.line,
+            stmt.line,
         ));
     }
-    if s.rest.len() == 3 {
-        return Err(Error::at(format!("'{name}': missing gain"), s.line));
+    if stmt.rest.len() == 3 {
+        return Err(Error::at(format!("'{name}': missing gain"), stmt.line));
     }
-    if s.rest.len() > 4 {
+    if stmt.rest.len() > 4 {
         return Err(Error::at(
-            format!("'{name}': unknown parameter '{}'", s.rest[4]),
-            s.line,
+            format!("'{name}': unknown parameter '{}'", stmt.rest[4]),
+            stmt.line,
         ));
     }
-    let node_pos = node(&s.rest[0], s.line)?;
-    let node_neg = node(&s.rest[1], s.line)?;
-    let gain = pm.value(&s.rest[3], s.line)?;
-    c.devices.push(Device::Cccs(Cccs {
+    let node_pos = node(&stmt.rest[0], stmt.line)?;
+    let node_neg = node(&stmt.rest[1], stmt.line)?;
+    let gain = param_ctx.value(&stmt.rest[3], stmt.line)?;
+    circuit.devices.push(Device::Cccs(Cccs {
         name: name.to_string(),
         node_pos,
         node_neg,
-        control: s.rest[2].clone(),
+        control: stmt.rest[2].clone(),
         control_idx: 0, // patched by resolve_controls
         gain,
     }));
@@ -3162,14 +3270,15 @@ fn is_branch_source(d: &Device) -> bool {
     match d {
         Device::Lin(el) => matches!(el.kind, ElementKind::V),
         Device::Cvcs(_) | Device::Vvcs(_) => true,
-        Device::Expr(ex) => ex.is_v,
+        Device::Expression(source) => source.is_v,
         _ => false,
     }
 }
 
 /// The first branch source (netlist order) named `control`, if any.
-fn find_control(c: &Circuit, control: &str) -> Option<usize> {
-    c.devices
+fn find_control(circuit: &Circuit, control: &str) -> Option<usize> {
+    circuit
+        .devices
         .iter()
         .position(|d| d.name() == control && is_branch_source(d))
 }
@@ -3178,14 +3287,18 @@ fn find_control(c: &Circuit, control: &str) -> Option<usize> {
 /// check (C: `ccvsset.c:34-39`, `vcvsset.c:35-39`) and the `H`/`F`
 /// control-source lookup (C: `ccvsset.c:45-50`, `cccsset.c:36-41`).
 /// Forward references are valid; `device_lines[i]` is the 1-based netlist
-/// line of the `i`-th device (for error reporting). `col` is the active
+/// line of the `i`-th device (for error reporting). `collector` is the active
 /// error collector: in collect mode a shorted source or an unknown
 /// controlling source is recorded and that device is left unpatched. The
 /// phase-2 internal error stays `Err` in both modes.
-fn resolve_controls(c: &mut Circuit, device_lines: &[u32], col: &mut Collector) -> Result<()> {
+fn resolve_controls(
+    circuit: &mut Circuit,
+    device_lines: &[u32],
+    collector: &mut Collector,
+) -> Result<()> {
     // Phase 1: validate (the `&mut` patch must not overlap the read).
     let mut patches: Vec<(usize, usize)> = Vec::new();
-    for (i, d) in c.devices.iter().enumerate() {
+    for (i, d) in circuit.devices.iter().enumerate() {
         let line = device_lines[i];
         let (name, control) = match d {
             Device::Cvcs(h) => (h.name.clone(), Some(h.control.clone())),
@@ -3195,7 +3308,7 @@ fn resolve_controls(c: &mut Circuit, device_lines: &[u32], col: &mut Collector) 
         };
         match d {
             Device::Cvcs(h) if h.node_pos == h.node_neg => {
-                match col.handle(Error::at(
+                match collector.handle(Error::at(
                     format!("instance '{name}' is a shorted CCVS"),
                     line,
                 )) {
@@ -3204,7 +3317,7 @@ fn resolve_controls(c: &mut Circuit, device_lines: &[u32], col: &mut Collector) 
                 }
             }
             Device::Vvcs(e) if e.node_pos == e.node_neg => {
-                match col.handle(Error::at(
+                match collector.handle(Error::at(
                     format!("instance '{name}' is a shorted VCVS"),
                     line,
                 )) {
@@ -3215,9 +3328,9 @@ fn resolve_controls(c: &mut Circuit, device_lines: &[u32], col: &mut Collector) 
             _ => {}
         }
         if let Some(ctrl) = control {
-            let idx = match find_control(c, &ctrl) {
+            let idx = match find_control(circuit, &ctrl) {
                 Some(idx) => idx,
-                None => match col.handle(Error::at(
+                None => match collector.handle(Error::at(
                     format!("'{name}': unknown controlling source '{ctrl}'"),
                     line,
                 )) {
@@ -3230,7 +3343,7 @@ fn resolve_controls(c: &mut Circuit, device_lines: &[u32], col: &mut Collector) 
     }
     // Phase 2: patch the resolved indices (device order is unchanged).
     for (i, idx) in patches {
-        match &mut c.devices[i] {
+        match &mut circuit.devices[i] {
             Device::Cvcs(h) => h.control_idx = idx,
             Device::Cccs(f) => f.control_idx = idx,
             _ => {
@@ -3251,18 +3364,22 @@ fn resolve_controls(c: &mut Circuit, device_lines: &[u32], col: &mut Collector) 
 /// unknown or non-`L` reference is recorded and the `K` device stays in the
 /// circuit (a no-op either way); the phase-2 internal error stays `Err` in
 /// both modes.
-fn resolve_mutual(c: &Circuit, device_lines: &[u32], col: &mut Collector) -> Result<()> {
-    for (i, d) in c.devices.iter().enumerate() {
+fn resolve_mutual(
+    circuit: &Circuit,
+    device_lines: &[u32],
+    collector: &mut Collector,
+) -> Result<()> {
+    for (i, d) in circuit.devices.iter().enumerate() {
         let Device::Mutual(m) = d else {
             continue;
         };
         let line = device_lines[i];
         for ind in &m.inds {
-            let ok = c.devices.iter().any(|other| {
+            let ok = circuit.devices.iter().any(|other| {
                 other.name() == ind && matches!(other, Device::Lin(el) if el.kind == ElementKind::L)
             });
             if !ok {
-                if let Some(e) = col.handle(Error::at(
+                if let Some(e) = collector.handle(Error::at(
                     format!("{}: coupling to non-existent inductor {ind}", m.name),
                     line,
                 )) {
@@ -3276,24 +3393,24 @@ fn resolve_mutual(c: &Circuit, device_lines: &[u32], col: &mut Collector) -> Res
 
 /// The value-lookup context of a flattened statement (T1b): the instance
 /// context when present, the global `.param` table otherwise.
-fn pm_for<'a>(
+fn param_ctx_for<'a>(
     ctx: Option<usize>,
-    ctxs: &'a [FormalCtx],
+    ctxs: &'a [FormalContext],
     params: &'a HashMap<String, f64>,
-) -> Pm<'a> {
+) -> ParamContext<'a> {
     match ctx {
         Some(i) => {
             let c = &ctxs[i];
-            Pm {
+            ParamContext {
                 params: &c.params,
                 unvalued: &c.unvalued,
-                err: Some((c.subckt.as_str(), c.refdes.as_str(), c.x_line)),
+                error: Some((c.subckt.as_str(), c.refdes.as_str(), c.x_line)),
             }
         }
-        None => Pm {
+        None => ParamContext {
             params,
             unvalued: empty_set(),
-            err: None,
+            error: None,
         },
     }
 }
@@ -3311,7 +3428,7 @@ fn empty_set() -> &'static HashSet<String> {
 /// (`subckt.c:586-784`); the instance chain is the incoming chain plus
 /// the refdes as written.
 struct Expander<'a> {
-    defs: &'a HashMap<String, SubDef>,
+    defs: &'a HashMap<String, SubcktDefinition>,
     /// The top-level `.param` table (substitutes bare names in formal
     /// defaults and `X` overrides).
     params: &'a HashMap<String, f64>,
@@ -3323,16 +3440,16 @@ struct Expander<'a> {
     /// The subcircuit names on the current expansion stack (recursion).
     stack: Vec<String>,
     /// The formal contexts of the expanded instances.
-    ctxs: Vec<FormalCtx>,
+    ctxs: Vec<FormalContext>,
     /// The expanded `X` instances in expansion order (R17 pin currents);
     /// a nested instance is pushed by the parent's `emit_body`, so parents
     /// precede children.
     instances: Vec<Instance>,
     /// The flattened statements, in deck order.
-    out: Vec<FlatStmt>,
+    out: Vec<FlatStatement>,
     /// The active error collector (R10): fail-fast hands the first error
     /// back, collect mode records it and the callers recover per instance.
-    col: &'a mut Collector,
+    collector: &'a mut Collector,
 }
 
 impl<'a> Expander<'a> {
@@ -3341,24 +3458,24 @@ impl<'a> Expander<'a> {
     /// (devices, `.model`, `.title`, `.op`, …) pass through unchanged;
     /// the top-level `.param` and `.options` lines were applied before the
     /// expansion and are skipped.
-    fn run(mut self, top: Vec<Stmt>) -> Result<FlatDeck> {
-        for s in top {
-            let is_dot = s.first.starts_with('.');
-            if is_dot && s.first.eq_ignore_ascii_case(".param") {
+    fn run(mut self, top: Vec<Statement>) -> Result<FlatDeck> {
+        for stmt in top {
+            let is_dot = stmt.first.starts_with('.');
+            if is_dot && stmt.first.eq_ignore_ascii_case(".param") {
                 continue; // applied before the expansion
             }
-            if is_dot && s.first.eq_ignore_ascii_case(".options") {
+            if is_dot && stmt.first.eq_ignore_ascii_case(".options") {
                 continue; // applied before the expansion
             }
-            if !is_dot && is_inst_token(&s.first) {
+            if !is_dot && is_inst_token(&stmt.first) {
                 // Top-level actuals: the bare tokens except the subname
                 // (the renaming is an identity for an empty chain).
-                let bare_len = s
+                let bare_len = stmt
                     .rest
                     .iter()
                     .position(|t| t == "params:" || t.contains('='))
-                    .unwrap_or(s.rest.len());
-                let actuals: Vec<String> = s.rest[..bare_len]
+                    .unwrap_or(stmt.rest.len());
+                let actuals: Vec<String> = stmt.rest[..bare_len]
                     .iter()
                     .take(bare_len.saturating_sub(1))
                     .cloned()
@@ -3366,14 +3483,14 @@ impl<'a> Expander<'a> {
                 // Collect mode (R10): a failed top-level instance is
                 // recorded and skipped; the rest of the deck still
                 // expands. Fail-fast returns the error unchanged.
-                if let Err(e) = self.expand_x(&s, "", &actuals) {
-                    match self.col.handle(e) {
+                if let Err(e) = self.expand_x(&stmt, "", &actuals) {
+                    match self.collector.handle(e) {
                         Some(e) => return Err(e),
                         None => continue,
                     }
                 }
             } else {
-                self.out.push(FlatStmt { stmt: s, ctx: None });
+                self.out.push(FlatStatement { stmt, ctx: None });
             }
         }
         Ok(FlatDeck {
@@ -3388,8 +3505,8 @@ impl<'a> Expander<'a> {
     /// of the enclosing context, the pairs (from the first `=`/`params:`
     /// token) are the name-based parameter overrides; a pair whose name
     /// is not a formal is injected into the instance scope instead (R5).
-    fn expand_x(&mut self, s: &Stmt, chain: &str, actuals: &[String]) -> Result<()> {
-        let refdes = s.first.as_str();
+    fn expand_x(&mut self, stmt: &Statement, chain: &str, actuals: &[String]) -> Result<()> {
+        let refdes = stmt.first.as_str();
         let new_chain = if chain.is_empty() {
             refdes.to_string()
         } else {
@@ -3398,17 +3515,23 @@ impl<'a> Expander<'a> {
 
         // The subname: the last bare token (an empty bare region is the
         // empty subname, `unknown subcircuit ''`).
-        let bare_len = s
+        let bare_len = stmt
             .rest
             .iter()
             .position(|t| t == "params:" || t.contains('='))
-            .unwrap_or(s.rest.len());
-        let subname = s.rest[..bare_len].last().map(|t| t.as_str()).unwrap_or("");
+            .unwrap_or(stmt.rest.len());
+        let subname = stmt.rest[..bare_len]
+            .last()
+            .map(|t| t.as_str())
+            .unwrap_or("");
         // The subcircuit-existence check precedes the pair validation, so an
         // instance of an undefined subcircuit reports the root cause
         // (docs "T1b — errors", ordering within one `X` line).
         let Some(def) = self.defs.get(subname) else {
-            return Err(Error::at(format!("unknown subcircuit '{subname}'"), s.line));
+            return Err(Error::at(
+                format!("unknown subcircuit '{subname}'"),
+                stmt.line,
+            ));
         };
         // The overrides: the pair tokens (a `params:` marker is skipped). A
         // pair whose name is not a formal is injected into the instance
@@ -3418,13 +3541,13 @@ impl<'a> Expander<'a> {
         let mut overrides: Vec<(String, String)> = Vec::new();
         let mut injected: Vec<(String, Option<String>)> = Vec::new();
         if let Some(i) =
-            (0..s.rest.len()).find(|&j| s.rest[j] == "params:" || s.rest[j].contains('='))
+            (0..stmt.rest.len()).find(|&j| stmt.rest[j] == "params:" || stmt.rest[j].contains('='))
         {
-            for t in &s.rest[i..] {
+            for t in &stmt.rest[i..] {
                 if t == "params:" {
                     continue;
                 }
-                let (bare, inline) = split_tok(t);
+                let (bare, inline) = split_token(t);
                 let is_formal = def.formals.iter().any(|(n, _)| n == bare);
                 if !is_formal {
                     let val = inline.filter(|v| !v.is_empty()).map(str::to_string);
@@ -3445,7 +3568,7 @@ impl<'a> Expander<'a> {
                     "too few actual ports for subcircuit '{}' (instance '{}')",
                     def.name, refdes
                 ),
-                s.line,
+                stmt.line,
             ));
         }
         if actuals.len() > def.ports.len() {
@@ -3454,7 +3577,7 @@ impl<'a> Expander<'a> {
                     "too many actual ports for subcircuit '{}' (instance '{}')",
                     def.name, refdes
                 ),
-                s.line,
+                stmt.line,
             ));
         }
         if self.stack.contains(&def.name) {
@@ -3463,13 +3586,13 @@ impl<'a> Expander<'a> {
                     "infinite subcircuit recursion: '{}' (instance '{}')",
                     def.name, refdes
                 ),
-                s.line,
+                stmt.line,
             ));
         }
         if !self.seen.insert(new_chain.clone()) {
             return Err(Error::at(
                 format!("duplicate device name '{new_chain}'"),
-                s.line,
+                stmt.line,
             ));
         }
 
@@ -3488,13 +3611,13 @@ impl<'a> Expander<'a> {
         // the `X` line.
         for (name, _) in &def.formals {
             if let Some((_, raw)) = overrides.iter().find(|(n, _)| n == name) {
-                ctx_params.insert(name.clone(), param_value(raw, self.params, s.line)?);
+                ctx_params.insert(name.clone(), param_value(raw, self.params, stmt.line)?);
             }
         }
         for (name, val) in &injected {
             match val {
                 Some(raw) => {
-                    let value = param_value(raw, self.params, s.line)?;
+                    let value = param_value(raw, self.params, stmt.line)?;
                     ctx_params.insert(name.clone(), value);
                 }
                 None => {
@@ -3545,10 +3668,10 @@ impl<'a> Expander<'a> {
         }
 
         let ctx_idx = self.ctxs.len();
-        self.ctxs.push(FormalCtx {
+        self.ctxs.push(FormalContext {
             subckt: def.name.clone(),
             refdes: refdes.to_string(),
-            x_line: s.line,
+            x_line: stmt.line,
             params: ctx_params,
             unvalued,
         });
@@ -3586,53 +3709,53 @@ impl<'a> Expander<'a> {
     /// lines pass through, and the device lines are renamed.
     fn emit_body(
         &mut self,
-        def: &SubDef,
+        def: &SubcktDefinition,
         chain: &str,
         port_map: &[(String, String)],
         ctx_idx: usize,
     ) -> Result<()> {
-        for s in &def.body {
-            if s.first.starts_with('.') {
-                if s.first.eq_ignore_ascii_case(".model") {
-                    let mut ns = s.clone();
+        for stmt in &def.body {
+            if stmt.first.starts_with('.') {
+                if stmt.first.eq_ignore_ascii_case(".model") {
+                    let mut ns = stmt.clone();
                     if let Some(name) = ns.rest.first_mut() {
                         *name = format!("{chain}:{name}");
                     }
-                    self.out.push(FlatStmt {
+                    self.out.push(FlatStatement {
                         stmt: ns,
                         ctx: Some(ctx_idx),
                     });
                 } else {
-                    self.out.push(FlatStmt {
-                        stmt: s.clone(),
+                    self.out.push(FlatStatement {
+                        stmt: stmt.clone(),
                         ctx: None,
                     });
                 }
-            } else if is_inst_token(&s.first) {
+            } else if is_inst_token(&stmt.first) {
                 // A nested instance: rename the actual port tokens through
                 // this context (the formal ports and the internal nodes),
                 // then expand.
-                let bare_len = s
+                let bare_len = stmt
                     .rest
                     .iter()
                     .position(|t| t == "params:" || t.contains('='))
-                    .unwrap_or(s.rest.len());
-                let actuals: Vec<String> = s.rest[..bare_len]
+                    .unwrap_or(stmt.rest.len());
+                let actuals: Vec<String> = stmt.rest[..bare_len]
                     .iter()
                     .take(bare_len.saturating_sub(1))
                     .map(|t| rename_node(t, chain, port_map))
                     .collect();
                 // Collect mode (R10): a failed nested instance is recorded
                 // and skipped; the rest of the body still emits.
-                if let Err(e) = self.expand_x(s, chain, &actuals) {
-                    match self.col.handle(e) {
+                if let Err(e) = self.expand_x(stmt, chain, &actuals) {
+                    match self.collector.handle(e) {
                         Some(e) => return Err(e),
                         None => continue,
                     }
                 }
             } else {
-                let ns = rename_device(s, chain, port_map, &def.models, self.global_bjt_models);
-                self.out.push(FlatStmt {
+                let ns = rename_device(stmt, chain, port_map, &def.models, self.global_bjt_models);
+                self.out.push(FlatStatement {
                     stmt: ns,
                     ctx: Some(ctx_idx),
                 });
@@ -3653,7 +3776,7 @@ fn in_body_models(name: &str, models: &[String]) -> bool {
 /// identifier; the argument list is split on `,` and each node is renamed
 /// with `rename_node`. An unterminated `(` copies the rest verbatim (the
 /// device pass reports the parse error).
-fn rename_expr_nodes(body: &str, chain: &str, port_map: &[(String, String)]) -> String {
+fn rename_expression_nodes(body: &str, chain: &str, port_map: &[(String, String)]) -> String {
     let chars: Vec<char> = body.chars().collect();
     let mut out = String::with_capacity(body.len());
     let mut i = 0;
@@ -3694,16 +3817,16 @@ fn rename_expr_nodes(body: &str, chain: &str, port_map: &[(String, String)]) -> 
 /// value, gain and parameter tokens are untouched (resolved later in the
 /// device pass, with the instance's parameter context).
 fn rename_device(
-    stmt: &Stmt,
+    stmt: &Statement,
     chain: &str,
     port_map: &[(String, String)],
     body_models: &[String],
     global_bjt_models: &HashSet<String>,
-) -> Stmt {
+) -> Statement {
     let first = inst_rename(&stmt.first, chain);
     let mut rest = stmt.rest.clone();
     let Some(fc) = stmt.first.chars().next() else {
-        return Stmt {
+        return Statement {
             first,
             rest,
             line: stmt.line,
@@ -3789,7 +3912,7 @@ fn rename_device(
             }
         }
         'e' | 'g' => {
-            if rest.len() >= 3 && value_expr_start(&rest[2]) {
+            if rest.len() >= 3 && value_expression_start(&rest[2]) {
                 // R3 expression form: the two output nodes are renamed,
                 // and the `V(...)` node arguments inside the expression
                 // body are renamed textually (the expression itself is
@@ -3797,7 +3920,7 @@ fn rename_device(
                 rest[0] = rn(&rest[0]);
                 rest[1] = rn(&rest[1]);
                 let joined = rest[2..].join(" ");
-                let body = rename_expr_nodes(&joined[6..], chain, port_map);
+                let body = rename_expression_nodes(&joined[6..], chain, port_map);
                 rest.truncate(2);
                 // The `VALUE=` prefix is re-attached (uppercase spelling;
                 // the match is case-insensitive) so the device pass
@@ -3817,7 +3940,7 @@ fn rename_device(
         }
         _ => {} // Unknown prefix: untouched (the device pass errors).
     }
-    Stmt {
+    Statement {
         first,
         rest,
         line: stmt.line,
@@ -4220,12 +4343,12 @@ mod tests {
 
     /// An empty value-lookup context (T1a/T1b): no `.param` values and no
     /// valueless formals.
-    fn no_params() -> Pm<'static> {
+    fn no_params() -> ParamContext<'static> {
         static P: std::sync::OnceLock<HashMap<String, f64>> = std::sync::OnceLock::new();
-        Pm {
+        ParamContext {
             params: P.get_or_init(HashMap::new),
             unvalued: empty_set(),
-            err: None,
+            error: None,
         }
     }
 
@@ -4261,20 +4384,20 @@ mod tests {
 
     #[test]
     fn classify_prefixes() {
-        assert_eq!(classify("R1").unwrap().0, DevPrefix::Lin(ElementKind::R));
-        assert_eq!(classify("v2").unwrap().0, DevPrefix::Lin(ElementKind::V));
+        assert_eq!(classify("R1").unwrap().0, DevicePrefix::Lin(ElementKind::R));
+        assert_eq!(classify("v2").unwrap().0, DevicePrefix::Lin(ElementKind::V));
         assert_eq!(classify("I9x").unwrap().1, "9x");
-        assert_eq!(classify("D1").unwrap().0, DevPrefix::Diode);
-        assert_eq!(classify("q2").unwrap().0, DevPrefix::Bjt);
-        assert_eq!(classify("S3").unwrap().0, DevPrefix::Switch);
-        assert_eq!(classify("H4").unwrap().0, DevPrefix::Cvcs);
-        assert_eq!(classify("e5").unwrap().0, DevPrefix::Vvcs);
-        assert_eq!(classify("G6").unwrap().0, DevPrefix::Vccs);
-        assert_eq!(classify("f7").unwrap().0, DevPrefix::Cccs);
+        assert_eq!(classify("D1").unwrap().0, DevicePrefix::Diode);
+        assert_eq!(classify("q2").unwrap().0, DevicePrefix::Bjt);
+        assert_eq!(classify("S3").unwrap().0, DevicePrefix::Switch);
+        assert_eq!(classify("H4").unwrap().0, DevicePrefix::Cvcs);
+        assert_eq!(classify("e5").unwrap().0, DevicePrefix::Vvcs);
+        assert_eq!(classify("G6").unwrap().0, DevicePrefix::Vccs);
+        assert_eq!(classify("f7").unwrap().0, DevicePrefix::Cccs);
         // Flattened (T1b) instance-chain names carry `.` in the tail.
         assert_eq!(
             classify("R.x1.R1").unwrap().0,
-            DevPrefix::Lin(ElementKind::R)
+            DevicePrefix::Lin(ElementKind::R)
         );
         assert_eq!(classify("R.x1.R1").unwrap().1, ".x1.R1");
         // `x`/`X` is an instance prefix, not a device prefix.
@@ -4319,12 +4442,12 @@ mod tests {
     }
 
     #[test]
-    fn split_tok_forms() {
-        assert_eq!(split_tok("is"), ("is", None));
-        assert_eq!(split_tok("is=1e-14"), ("is", Some("1e-14")));
-        assert_eq!(split_tok("area="), ("area", Some("")));
+    fn split_token_forms() {
+        assert_eq!(split_token("is"), ("is", None));
+        assert_eq!(split_token("is=1e-14"), ("is", Some("1e-14")));
+        assert_eq!(split_token("area="), ("area", Some("")));
         // A leading `=`: the whole token is the (invalid) name.
-        assert_eq!(split_tok("=5"), ("=5", None));
+        assert_eq!(split_token("=5"), ("=5", None));
     }
 
     #[test]
@@ -4527,7 +4650,7 @@ mod tests {
         assert!(!is_multiplier("5m"));
         assert!(!is_multiplier("5"));
         // R12: multi-byte characters must not panic the prefix check —
-        // `µ` (U+00B5) starts at byte 1, so `tok[..2]` is not a char
+        // `µ` (U+00B5) starts at byte 1, so `token[..2]` is not a char
         // boundary for "1µ".
         assert!(!is_multiplier("1µ"));
         assert!(!is_multiplier("µ2"));
@@ -4537,35 +4660,35 @@ mod tests {
     }
 
     #[test]
-    fn value_expr_token() {
-        assert!(value_expr_start("VALUE={x}"));
-        assert!(value_expr_start("value=1"));
-        assert!(value_expr_start("Value={a+b}"));
-        assert!(!value_expr_start("value"));
-        assert!(!value_expr_start("valu"));
-        assert!(!value_expr_start("1value={x}"));
+    fn value_expression_token() {
+        assert!(value_expression_start("VALUE={x}"));
+        assert!(value_expression_start("value=1"));
+        assert!(value_expression_start("Value={a+b}"));
+        assert!(!value_expression_start("value"));
+        assert!(!value_expression_start("valu"));
+        assert!(!value_expression_start("1value={x}"));
         // R12: `VALUE=µ` still matches the prefix (the expression body
         // fails later, not the check), and no panic when a multi-byte
         // character straddles byte 6 (`µ` occupies bytes 5–6 of `valueµx`).
-        assert!(value_expr_start("value=µ"));
-        assert!(!value_expr_start("valueµx"));
+        assert!(value_expression_start("value=µ"));
+        assert!(!value_expression_start("valueµx"));
     }
 
-    fn tok(s: &str) -> Vec<String> {
-        s.split_whitespace().map(str::to_string).collect()
+    fn tokens_of(text: &str) -> Vec<String> {
+        text.split_whitespace().map(str::to_string).collect()
     }
 
     #[test]
     fn param_line_valid_forms() {
         let mut p = HashMap::new();
-        parse_param_line(&tok("Rv=1k Cx=10n"), 2, &mut p).unwrap();
+        parse_param_line(&tokens_of("Rv=1k Cx=10n"), 2, &mut p).unwrap();
         assert_eq!(p.len(), 2);
         assert_eq!(p["Rv"], 1e3);
         assert_eq!(p["Cx"], 10e-9);
 
         // `;`-separated pairs (the `;` may be its own token or glued).
         let mut p = HashMap::new();
-        parse_param_line(&tok("a=1 ; b=2 ; c=3"), 2, &mut p).unwrap();
+        parse_param_line(&tokens_of("a=1 ; b=2 ; c=3"), 2, &mut p).unwrap();
         assert_eq!(p.len(), 3);
         assert_eq!(p["b"], 2.0);
         let mut p = HashMap::new();
@@ -4575,12 +4698,12 @@ mod tests {
 
         // Detached form: `name = value`.
         let mut p = HashMap::new();
-        parse_param_line(&tok("a = 5"), 2, &mut p).unwrap();
+        parse_param_line(&tokens_of("a = 5"), 2, &mut p).unwrap();
         assert_eq!(p["a"], 5.0);
 
         // Last definition wins (silent redefinition, C-faithful).
         let mut p = HashMap::new();
-        parse_param_line(&tok("a=1 a=2"), 2, &mut p).unwrap();
+        parse_param_line(&tokens_of("a=1 a=2"), 2, &mut p).unwrap();
         assert_eq!(p["a"], 2.0);
     }
 
@@ -4588,17 +4711,17 @@ mod tests {
     fn param_line_errors() {
         let mut p = HashMap::new();
         // Malformed (no value): the whole line, quoted with the keyword.
-        let e = parse_param_line(&tok("Rv"), 3, &mut p).unwrap_err();
+        let e = parse_param_line(&tokens_of("Rv"), 3, &mut p).unwrap_err();
         assert_eq!(e.message, "invalid .param line: '.param Rv'");
         assert_eq!(e.line, Some(3));
 
         // Bad parameter name (digit start).
-        let e = parse_param_line(&tok("1Rv=5"), 3, &mut p).unwrap_err();
+        let e = parse_param_line(&tokens_of("1Rv=5"), 3, &mut p).unwrap_err();
         assert_eq!(e.message, "invalid parameter name '1Rv'");
         assert_eq!(e.line, Some(3));
 
         // Bad value.
-        let e = parse_param_line(&tok("Rv=abc"), 3, &mut p).unwrap_err();
+        let e = parse_param_line(&tokens_of("Rv=abc"), 3, &mut p).unwrap_err();
         assert_eq!(e.message, "invalid value 'abc'");
         assert_eq!(e.line, Some(3));
 

@@ -1827,7 +1827,7 @@ branch is evaluated (`ifeval.c:134-151`).
 ### Newton integration (S2 solver)
 
 - A deck containing at least one E/G expression source takes the nonlinear
-  path (`nlin::solve`) for `.op`, even without diodes/BJTs/switches; the
+  path (`nonlinear::solve`) for `.op`, even without diodes/BJTs/switches; the
   dispatch predicate is extended accordingly.
 - **E expr** behaves like a linear E: it adds a **branch-current unknown**
   in netlist order; the branch row is
@@ -1930,8 +1930,8 @@ override, injected value — resolves in two stages against a scope map
    (`Rload`), or a **defined** `{brace}` reference is accepted unchanged.
    Every previously valid `.param` value stays valid (backward compatible).
 2. **Expression fallback** (only when stage 1 fails): the token is parsed as
-   an R3 expression (`expr::parse`) and evaluated against the scope
-   (`expr::eval`) with a voltage closure that always errors — `V(...)` inside
+   an R3 expression (`expression::parse`) and evaluated against the scope
+   (`expression::eval`) with a voltage closure that always errors — `V(...)` inside
    a `.param` value is rejected with `node voltage '<n>' is not allowed in
    .param expressions` (a `.param` has no circuit context; divergence, see
    below). The expression grammar, functions, and precedence are exactly the
@@ -2037,8 +2037,8 @@ name wins:
 
 The lookup is **case-insensitive** (`GMIN` = `gmin`). Application points (all
 **after** the scope lookup): the `.param` value expression fallback (R6 above)
-and the R3 parse-time folding of `VALUE={expr}` sources (`fold_expr_params`);
-any other `expr::eval` call site (e.g. the nonlinear solver's re-evaluation
+and the R3 parse-time folding of `VALUE={expr}` sources (`fold_expression_params`);
+any other `expression::eval` call site (e.g. the nonlinear solver's re-evaluation
 with an empty parameter map) sees them too. Unknown names still report
 `unknown parameter '<p>' in expression` — the built-in table only turns a
 miss into a value for the four names above.

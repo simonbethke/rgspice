@@ -29,21 +29,21 @@ const EXPARGMAX: f64 = 227.9559242;
 
 /// An error in the expression: message text per the contract.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ExprError {
+pub struct ExpressionError {
     pub msg: String,
 }
 
-impl std::fmt::Display for ExprError {
+impl std::fmt::Display for ExpressionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.msg)
     }
 }
 
-impl std::error::Error for ExprError {}
+impl std::error::Error for ExpressionError {}
 
 /// One token of the expression language.
 #[derive(Debug, Clone, PartialEq)]
-enum Tok {
+enum Token {
     /// A number: the value, plus the raw source text (kept so numeric node
     /// names inside `V(...)` round-trip exactly, e.g. `V(7,0)`).
     Num(f64, String),
@@ -72,7 +72,7 @@ enum Tok {
     Comma,
 }
 
-fn tokenize(src: &str) -> Result<Vec<Tok>, ExprError> {
+fn tokenize(src: &str) -> Result<Vec<Token>, ExpressionError> {
     let b: Vec<char> = src.chars().collect();
     let mut out = Vec::new();
     let mut i = 0usize;
@@ -102,9 +102,9 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, ExprError> {
             }
             let text: String = b[start..i].iter().collect();
             match text.parse::<f64>() {
-                Ok(v) => out.push(Tok::Num(v, text)),
+                Ok(v) => out.push(Token::Num(v, text)),
                 Err(_) => {
-                    return Err(ExprError {
+                    return Err(ExpressionError {
                         msg: format!("malformed number '{}' in expression", text),
                     })
                 }
@@ -120,91 +120,91 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, ExprError> {
             while i < b.len() && (b[i].is_alphanumeric() || b[i] == '_' || b[i] == '.') {
                 i += 1;
             }
-            out.push(Tok::Name(b[start..i].iter().collect()));
+            out.push(Token::Name(b[start..i].iter().collect()));
             continue;
         }
         match c {
             '+' => {
-                out.push(Tok::Plus);
+                out.push(Token::Plus);
                 i += 1;
             }
             '-' => {
-                out.push(Tok::Minus);
+                out.push(Token::Minus);
                 i += 1;
             }
             '*' => {
                 if i + 1 < b.len() && b[i + 1] == '*' {
                     // `**` lexes as `^` (contract)
-                    out.push(Tok::Pow);
+                    out.push(Token::Pow);
                     i += 2;
                 } else {
-                    out.push(Tok::Times);
+                    out.push(Token::Times);
                     i += 1;
                 }
             }
             '/' => {
-                out.push(Tok::Div);
+                out.push(Token::Div);
                 i += 1;
             }
             '^' => {
-                out.push(Tok::Pow);
+                out.push(Token::Pow);
                 i += 1;
             }
             '(' => {
-                out.push(Tok::LParen);
+                out.push(Token::LParen);
                 i += 1;
             }
             ')' => {
-                out.push(Tok::RParen);
+                out.push(Token::RParen);
                 i += 1;
             }
             ',' => {
-                out.push(Tok::Comma);
+                out.push(Token::Comma);
                 i += 1;
             }
             '?' => {
-                out.push(Tok::Quest);
+                out.push(Token::Quest);
                 i += 1;
             }
             ':' => {
-                out.push(Tok::Colon);
+                out.push(Token::Colon);
                 i += 1;
             }
             '=' => {
                 if i + 1 < b.len() && b[i + 1] == '=' {
-                    out.push(Tok::Eq);
+                    out.push(Token::Eq);
                     i += 2;
                 } else {
-                    return Err(ExprError {
+                    return Err(ExpressionError {
                         msg: "stray '=' in expression (use '==' for comparison)".into(),
                     });
                 }
             }
             '!' => {
                 if i + 1 < b.len() && b[i + 1] == '=' {
-                    out.push(Tok::Ne);
+                    out.push(Token::Ne);
                     i += 2;
                 } else {
-                    return Err(ExprError {
+                    return Err(ExpressionError {
                         msg: "stray '!' in expression (use '!=' for inequality)".into(),
                     });
                 }
             }
             '<' => {
                 if i + 1 < b.len() && b[i + 1] == '=' {
-                    out.push(Tok::Le);
+                    out.push(Token::Le);
                     i += 2;
                 } else {
-                    out.push(Tok::Lt);
+                    out.push(Token::Lt);
                     i += 1;
                 }
             }
             '>' => {
                 if i + 1 < b.len() && b[i + 1] == '=' {
-                    out.push(Tok::Ge);
+                    out.push(Token::Ge);
                     i += 2;
                 } else {
-                    out.push(Tok::Gt);
+                    out.push(Token::Gt);
                     i += 1;
                 }
             }
@@ -215,7 +215,7 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, ExprError> {
                 i += 1;
             }
             other => {
-                return Err(ExprError {
+                return Err(ExpressionError {
                     msg: format!("unexpected character '{}' in expression", other),
                 })
             }
@@ -276,40 +276,40 @@ pub enum CmpOp {
     Ge,
 }
 
-fn err<T>(msg: String) -> Result<T, ExprError> {
-    Err(ExprError { msg })
+fn error<T>(msg: String) -> Result<T, ExpressionError> {
+    Err(ExpressionError { msg })
 }
 
 struct Parser {
-    toks: Vec<Tok>,
+    toks: Vec<Token>,
     pos: usize,
 }
 
 impl Parser {
-    fn peek(&self) -> Option<&Tok> {
+    fn peek(&self) -> Option<&Token> {
         self.toks.get(self.pos)
     }
-    fn next(&mut self) -> Option<Tok> {
+    fn next(&mut self) -> Option<Token> {
         let t = self.toks.get(self.pos).cloned();
         self.pos += 1;
         t
     }
-    fn expect(&mut self, t: Tok) -> Result<(), ExprError> {
+    fn expect(&mut self, t: Token) -> Result<(), ExpressionError> {
         if self.peek() == Some(&t) {
             self.pos += 1;
             Ok(())
         } else {
-            err(format!("expected {:?} in expression", t))
+            error(format!("expected {:?} in expression", t))
         }
     }
 
     /// exp: ternary (right-assoc, loosest) over equality.
-    fn exp(&mut self) -> Result<Node, ExprError> {
+    fn exp(&mut self) -> Result<Node, ExpressionError> {
         let c = self.equality()?;
-        if self.peek() == Some(&Tok::Quest) {
+        if self.peek() == Some(&Token::Quest) {
             self.pos += 1;
             let t = self.exp()?;
-            self.expect(Tok::Colon)?;
+            self.expect(Token::Colon)?;
             let e = self.exp()?;
             return Ok(Node::Tern {
                 c: Box::new(c),
@@ -321,12 +321,12 @@ impl Parser {
     }
 
     /// equality: `== !=`
-    fn equality(&mut self) -> Result<Node, ExprError> {
+    fn equality(&mut self) -> Result<Node, ExpressionError> {
         let mut a = self.comparison()?;
         loop {
             let op = match self.peek() {
-                Some(Tok::Eq) => CmpOp::Eq,
-                Some(Tok::Ne) => CmpOp::Ne,
+                Some(Token::Eq) => CmpOp::Eq,
+                Some(Token::Ne) => CmpOp::Ne,
                 _ => break,
             };
             self.pos += 1;
@@ -341,14 +341,14 @@ impl Parser {
     }
 
     /// comparison: `< > <= >=` (bind tighter than `== !=`, contract).
-    fn comparison(&mut self) -> Result<Node, ExprError> {
+    fn comparison(&mut self) -> Result<Node, ExpressionError> {
         let mut a = self.additive()?;
         loop {
             let op = match self.peek() {
-                Some(Tok::Lt) => CmpOp::Lt,
-                Some(Tok::Gt) => CmpOp::Gt,
-                Some(Tok::Le) => CmpOp::Le,
-                Some(Tok::Ge) => CmpOp::Ge,
+                Some(Token::Lt) => CmpOp::Lt,
+                Some(Token::Gt) => CmpOp::Gt,
+                Some(Token::Le) => CmpOp::Le,
+                Some(Token::Ge) => CmpOp::Ge,
                 _ => break,
             };
             self.pos += 1;
@@ -363,12 +363,12 @@ impl Parser {
     }
 
     /// additive: `+ -`
-    fn additive(&mut self) -> Result<Node, ExprError> {
+    fn additive(&mut self) -> Result<Node, ExpressionError> {
         let mut a = self.multiplicative()?;
         loop {
             let is_plus = match self.peek() {
-                Some(Tok::Plus) => true,
-                Some(Tok::Minus) => false,
+                Some(Token::Plus) => true,
+                Some(Token::Minus) => false,
                 _ => break,
             };
             self.pos += 1;
@@ -383,12 +383,12 @@ impl Parser {
     }
 
     /// multiplicative: `* /`
-    fn multiplicative(&mut self) -> Result<Node, ExprError> {
+    fn multiplicative(&mut self) -> Result<Node, ExpressionError> {
         let mut a = self.unary()?;
         loop {
             let is_times = match self.peek() {
-                Some(Tok::Times) => true,
-                Some(Tok::Div) => false,
+                Some(Token::Times) => true,
+                Some(Token::Div) => false,
                 _ => break,
             };
             self.pos += 1;
@@ -404,12 +404,12 @@ impl Parser {
 
     /// unary: `+ -` (binds tighter than `* /`, per `.y:67` NEG). A run of
     /// signs folds; the operand is a power expression.
-    fn unary(&mut self) -> Result<Node, ExprError> {
+    fn unary(&mut self) -> Result<Node, ExpressionError> {
         let mut neg = false;
         loop {
             match self.peek() {
-                Some(Tok::Plus) => self.pos += 1,
-                Some(Tok::Minus) => {
+                Some(Token::Plus) => self.pos += 1,
+                Some(Token::Minus) => {
                     self.pos += 1;
                     neg = !neg;
                 }
@@ -427,16 +427,16 @@ impl Parser {
     ///   (`2^-3^2` → `2^(−(3^2))`);
     /// - without a sign the operand is a bare atom and the chain continues
     ///   left-assoc at this level (`2^3^2` → `(2^3)^2`).
-    fn pow(&mut self) -> Result<Node, ExprError> {
+    fn pow(&mut self) -> Result<Node, ExpressionError> {
         let mut a = self.atom()?;
-        while self.peek() == Some(&Tok::Pow) {
+        while self.peek() == Some(&Token::Pow) {
             self.pos += 1;
             let mut neg = false;
             let mut signed = false;
             loop {
                 match self.peek() {
-                    Some(Tok::Plus) => self.pos += 1,
-                    Some(Tok::Minus) => {
+                    Some(Token::Plus) => self.pos += 1,
+                    Some(Token::Minus) => {
                         self.pos += 1;
                         neg = !neg;
                         signed = true;
@@ -454,55 +454,55 @@ impl Parser {
     /// A `V(...)` argument: a single name token. Numeric tokens are legal —
     /// a numeric token in a node position is a node name (contract), and
     /// the raw text is kept so `V(7,0)` binds the node `7`, not `7.0`.
-    fn node_arg(&mut self) -> Result<String, ExprError> {
+    fn node_arg(&mut self) -> Result<String, ExpressionError> {
         match self.next() {
-            Some(Tok::Name(n)) => Ok(n),
-            Some(Tok::Num(_, text)) => Ok(text),
-            _ => err("V() argument must be a node name".into()),
+            Some(Token::Name(n)) => Ok(n),
+            Some(Token::Num(_, text)) => Ok(text),
+            _ => error("V() argument must be a node name".into()),
         }
     }
 
-    fn atom(&mut self) -> Result<Node, ExprError> {
+    fn atom(&mut self) -> Result<Node, ExpressionError> {
         match self.next() {
-            Some(Tok::Num(v, _)) => Ok(Node::Const(v)),
-            Some(Tok::LParen) => {
+            Some(Token::Num(v, _)) => Ok(Node::Const(v)),
+            Some(Token::LParen) => {
                 let e = self.exp()?;
-                self.expect(Tok::RParen)?;
+                self.expect(Token::RParen)?;
                 Ok(e)
             }
-            Some(Tok::Name(name)) => {
+            Some(Token::Name(name)) => {
                 // function call or V(n)/V(n1,n2) reference
-                if self.peek() == Some(&Tok::LParen) {
+                if self.peek() == Some(&Token::LParen) {
                     self.pos += 1;
                     let upper = name.to_ascii_uppercase();
                     if upper == "V" {
                         // V(n) / V(n1,n2): node names only, no expressions
                         let n1 = self.node_arg()?;
-                        if self.peek() == Some(&Tok::Comma) {
+                        if self.peek() == Some(&Token::Comma) {
                             self.pos += 1;
                             let n2 = self.node_arg()?;
-                            self.expect(Tok::RParen)?;
+                            self.expect(Token::RParen)?;
                             return Ok(Node::V2(n1, n2));
                         }
-                        self.expect(Tok::RParen)?;
+                        self.expect(Token::RParen)?;
                         return Ok(Node::V1(n1));
                     }
                     let mut args = Vec::new();
-                    if self.peek() != Some(&Tok::RParen) {
+                    if self.peek() != Some(&Token::RParen) {
                         loop {
                             args.push(self.exp()?);
-                            if self.peek() == Some(&Tok::Comma) {
+                            if self.peek() == Some(&Token::Comma) {
                                 self.pos += 1;
                                 continue;
                             }
                             break;
                         }
                     }
-                    self.expect(Tok::RParen)?;
+                    self.expect(Token::RParen)?;
                     match upper.as_str() {
                         "POW" => {
                             if args.len() != 2 {
-                                return err("pow takes 2 arguments".into());
+                                return error("pow takes 2 arguments".into());
                             }
                             return Ok(Node::Func {
                                 name: "POW".into(),
@@ -511,7 +511,7 @@ impl Parser {
                         }
                         "LOG" | "LN" => {
                             if args.len() != 1 {
-                                return err(format!("{} takes 1 argument", upper));
+                                return error(format!("{} takes 1 argument", upper));
                             }
                             // keep the spelling as written (upper-cased) so
                             // error messages name the function the user typed
@@ -519,7 +519,7 @@ impl Parser {
                         }
                         "IF" => {
                             if args.len() != 3 {
-                                return err("IF takes 3 arguments".into());
+                                return error("IF takes 3 arguments".into());
                             }
                             let mut args = args;
                             let c = args.remove(0);
@@ -544,22 +544,22 @@ impl Parser {
                     _ => Ok(Node::Param(name)),
                 }
             }
-            Some(t) => err(format!("unexpected token {:?} in expression", t)),
-            None => err("unexpected end of expression".into()),
+            Some(t) => error(format!("unexpected token {:?} in expression", t)),
+            None => error("unexpected end of expression".into()),
         }
     }
 }
 
 /// Parse an expression string into a [`Node`] tree.
-pub fn parse(src: &str) -> Result<Node, ExprError> {
+pub fn parse(src: &str) -> Result<Node, ExpressionError> {
     let toks = tokenize(src)?;
     if toks.is_empty() {
-        return err("empty expression".into());
+        return error("empty expression".into());
     }
     let mut p = Parser { toks, pos: 0 };
     let n = p.exp()?;
     if p.pos != p.toks.len() {
-        return err(format!(
+        return error(format!(
             "trailing tokens after expression: {:?}",
             &p.toks[p.pos..]
         ));
@@ -573,7 +573,7 @@ pub struct Env<'a> {
     /// through the map it builds) → value.
     pub params: &'a HashMap<String, f64>,
     /// Node voltage lookup by node name.
-    pub voltages: &'a dyn Fn(&str) -> Result<f64, ExprError>,
+    pub voltages: &'a dyn Fn(&str) -> Result<f64, ExpressionError>,
 }
 
 /// PTdivide (`ptfuncs.c:54-66`): fudge the denominator by sign; 0 denominator
@@ -759,9 +759,9 @@ fn cmp0(op: CmpOp, d: f64) -> f64 {
 /// `ifeval.c:96-175`): a HUGE (∞) or NaN result is an error. `<value>` is
 /// the Rust display of the offending result (docs are normative; C reports
 /// the operands, rgspice the result).
-fn chk(v: f64, func: &str) -> Result<f64, ExprError> {
+fn check_range(v: f64, func: &str) -> Result<f64, ExpressionError> {
     if v == f64::INFINITY || v.is_nan() {
-        return Err(ExprError {
+        return Err(ExpressionError {
             msg: format!("{} out of range for '{}'", v, func),
         });
     }
@@ -787,28 +787,28 @@ pub(crate) fn builtin_param(name: &str) -> Option<f64> {
 /// Function and binary-operator results are checked for HUGE/NaN at the
 /// call site (contract); ternary/`IF` evaluates only the taken branch and
 /// has no result check of its own.
-pub fn eval(n: &Node, env: &Env<'_>) -> Result<f64, ExprError> {
+pub fn eval(n: &Node, env: &Env<'_>) -> Result<f64, ExpressionError> {
     eval_inner(n, env)
 }
 
-fn eval_inner(n: &Node, env: &Env<'_>) -> Result<f64, ExprError> {
+fn eval_inner(n: &Node, env: &Env<'_>) -> Result<f64, ExpressionError> {
     Ok(match n {
         Node::Const(c) => *c,
         Node::Param(name) => match env.params.get(name) {
             Some(v) => *v,
-            None => builtin_param(name).ok_or_else(|| ExprError {
+            None => builtin_param(name).ok_or_else(|| ExpressionError {
                 msg: format!("unknown parameter '{}' in expression", name),
             })?,
         },
         Node::V1(node) => (env.voltages)(node)?,
         Node::V2(a, b) => (env.voltages)(a)? - (env.voltages)(b)?,
         Node::Neg(a) => -eval_inner(a, env)?,
-        Node::Plus(a, b) => chk(eval_inner(a, env)? + eval_inner(b, env)?, "+")?,
-        Node::Minus(a, b) => chk(eval_inner(a, env)? - eval_inner(b, env)?, "-")?,
-        Node::Times(a, b) => chk(eval_inner(a, env)? * eval_inner(b, env)?, "*")?,
-        Node::Div(a, b) => chk(pt_divide(eval_inner(a, env)?, eval_inner(b, env)?), "/")?,
+        Node::Plus(a, b) => check_range(eval_inner(a, env)? + eval_inner(b, env)?, "+")?,
+        Node::Minus(a, b) => check_range(eval_inner(a, env)? - eval_inner(b, env)?, "-")?,
+        Node::Times(a, b) => check_range(eval_inner(a, env)? * eval_inner(b, env)?, "*")?,
+        Node::Div(a, b) => check_range(pt_divide(eval_inner(a, env)?, eval_inner(b, env)?), "/")?,
         // `^`/`**`: PTpowerH (non-compat), not PTpower
-        Node::Pow(a, b) => chk(pt_power_h(eval_inner(a, env)?, eval_inner(b, env)?), "^")?,
+        Node::Pow(a, b) => check_range(pt_power_h(eval_inner(a, env)?, eval_inner(b, env)?), "^")?,
         Node::Cmp { op, a, b } => cmp0(*op, eval_inner(a, env)? - eval_inner(b, env)?),
         Node::Tern { c, t, e } => {
             if eval_inner(c, env)? != 0.0 {
@@ -825,47 +825,47 @@ fn eval_inner(n: &Node, env: &Env<'_>) -> Result<f64, ExprError> {
             }
         }
         Node::Func { name, args } => {
-            let arg = |i: usize| -> Result<f64, ExprError> { eval_inner(&args[i], env) };
+            let arg = |i: usize| -> Result<f64, ExpressionError> { eval_inner(&args[i], env) };
             let v = match name.as_str() {
                 "EXP" => {
                     if args.len() != 1 {
-                        return err("EXP takes 1 argument".into());
+                        return error("EXP takes 1 argument".into());
                     }
                     pt_exp(arg(0)?)
                 }
                 "LOG" => {
                     if args.len() != 1 {
-                        return err("LOG takes 1 argument".into());
+                        return error("LOG takes 1 argument".into());
                     }
                     pt_log(arg(0)?)
                 }
                 "LN" => {
                     if args.len() != 1 {
-                        return err("LN takes 1 argument".into());
+                        return error("LN takes 1 argument".into());
                     }
                     pt_log(arg(0)?)
                 }
                 "LOG10" => {
                     if args.len() != 1 {
-                        return err("LOG10 takes 1 argument".into());
+                        return error("LOG10 takes 1 argument".into());
                     }
                     pt_log10(arg(0)?)
                 }
                 "SQRT" => {
                     if args.len() != 1 {
-                        return err("SQRT takes 1 argument".into());
+                        return error("SQRT takes 1 argument".into());
                     }
                     pt_sqrt(arg(0)?)
                 }
                 "PWR" => {
                     if args.len() != 2 {
-                        return err("PWR takes 2 arguments".into());
+                        return error("PWR takes 2 arguments".into());
                     }
                     pt_pwr(arg(0)?, arg(1)?)
                 }
                 "PWRS" => {
                     if args.len() != 2 {
-                        return err("PWRS takes 2 arguments".into());
+                        return error("PWRS takes 2 arguments".into());
                     }
                     // Contract divergence: signed power without the C
                     // compat-mode NaN/HUGE path for negative bases.
@@ -873,7 +873,7 @@ fn eval_inner(n: &Node, env: &Env<'_>) -> Result<f64, ExprError> {
                 }
                 "POW" => {
                     if args.len() != 2 {
-                        return err("pow takes 2 arguments".into());
+                        return error("pow takes 2 arguments".into());
                     }
                     // PTpower: 0^x → 0, negative base needs quasi-integer
                     // exponent (ptfuncs.c:68-88)
@@ -881,47 +881,47 @@ fn eval_inner(n: &Node, env: &Env<'_>) -> Result<f64, ExprError> {
                 }
                 "SGN" => {
                     if args.len() != 1 {
-                        return err("SGN takes 1 argument".into());
+                        return error("SGN takes 1 argument".into());
                     }
                     pt_sgn(arg(0)?)
                 }
                 "ATAN" => {
                     if args.len() != 1 {
-                        return err("ATAN takes 1 argument".into());
+                        return error("ATAN takes 1 argument".into());
                     }
                     pt_atan(arg(0)?)
                 }
                 "ABS" => {
                     if args.len() != 1 {
-                        return err("ABS takes 1 argument".into());
+                        return error("ABS takes 1 argument".into());
                     }
                     pt_abs(arg(0)?)
                 }
                 "TANH" => {
                     if args.len() != 1 {
-                        return err("TANH takes 1 argument".into());
+                        return error("TANH takes 1 argument".into());
                     }
                     pt_tanh(arg(0)?)
                 }
                 "URAMP" => {
                     if args.len() != 1 {
-                        return err("URAMP takes 1 argument".into());
+                        return error("URAMP takes 1 argument".into());
                     }
                     pt_uramp(arg(0)?)
                 }
                 "USTEP" => {
                     if args.len() != 1 {
-                        return err("USTEP takes 1 argument".into());
+                        return error("USTEP takes 1 argument".into());
                     }
                     ustep(arg(0)?)
                 }
                 other => {
-                    return Err(ExprError {
+                    return Err(ExpressionError {
                         msg: format!("unknown function '{}' in expression", other),
                     })
                 }
             };
-            chk(v, name)?
+            check_range(v, name)?
         }
     })
 }
@@ -934,7 +934,7 @@ fn eval_inner(n: &Node, env: &Env<'_>) -> Result<f64, ExprError> {
 /// - constant base (only when `const_base`, i.e. not for PTF_PWR) →
 ///   `<general_fn>(a, b) · D(b) · LOG(ABS(a))`;
 /// - else general → `<general_fn>(a, b) · (b·D(a)/a + D(b)·LOG(ABS(a)))`.
-fn diff_pow2(
+fn differentiate_pow(
     a: &Node,
     b: &Node,
     var: &DiffVar,
@@ -993,7 +993,7 @@ fn diff_pow2(
 ///
 /// - constants → 0; `V(n)` of the distinguished node → 1, else 0;
 /// - product/quotient rules (`:286-305`);
-/// - power nodes (`diff_pow2`, C-exact):
+/// - power nodes (`differentiate_pow`, C-exact):
 ///   - `^` (PT_POWER, `:335-368`): const exp → `b·PWR(a,b−1)·D(a)`;
 ///     const base → `POW(a,b)·D(b)·LOG(ABS(a))`; general
 ///     `POW(a,b)·(b·D(a)/a + D(b)·LOG(ABS(a)))`;
@@ -1055,7 +1055,7 @@ pub fn differentiate(n: &Node, var: &DiffVar) -> Node {
             )
         }
         // `^`: PT_POWER rules, const exp via PWR (inpptree.c:335-368)
-        Pow(a, b) => diff_pow2(a, b, var, "PWR", "POW", true),
+        Pow(a, b) => differentiate_pow(a, b, var, "PWR", "POW", true),
         Cmp { .. } => Const(0.0),
         // ternary/IF: keep the condition, differentiate both branches
         // (inpptree.c:374-393)
@@ -1074,9 +1074,11 @@ pub fn differentiate(n: &Node, var: &DiffVar) -> Node {
             if args.len() == 2 {
                 return match name.as_str() {
                     // `pow`: const exp via PWR, const base case exists
-                    "POW" => diff_pow2(&args[0], &args[1], var, "PWR", "POW", true),
+                    "POW" => differentiate_pow(&args[0], &args[1], var, "PWR", "POW", true),
                     // `pwr`/`pwrs`: const exp via POW, no const-base case
-                    "PWR" | "PWRS" => diff_pow2(&args[0], &args[1], var, "POW", "PWR", false),
+                    "PWR" | "PWRS" => {
+                        differentiate_pow(&args[0], &args[1], var, "POW", "PWR", false)
+                    }
                     _ => Const(0.0),
                 };
             }
@@ -1331,7 +1333,7 @@ mod tests {
             voltages: &|name: &str| match name {
                 "7" => Ok(5.0),
                 "0" => Ok(1.0),
-                other => Err(ExprError {
+                other => Err(ExpressionError {
                     msg: format!("unknown node '{}' in expression", other),
                 }),
             },
@@ -1345,7 +1347,7 @@ mod tests {
             voltages: &|name: &str| match name {
                 "x1.e" => Ok(20.0),
                 "x1.k" => Ok(2.0),
-                other => Err(ExprError {
+                other => Err(ExpressionError {
                     msg: format!("unknown node '{}' in expression", other),
                 }),
             },
@@ -1385,7 +1387,7 @@ mod tests {
             voltages: &|name: &str| match name {
                 "a" => Ok(3.0),
                 "b" => Ok(1.0),
-                other => Err(ExprError {
+                other => Err(ExpressionError {
                     msg: format!("unknown node '{}' in expression", other),
                 }),
             },
@@ -1405,7 +1407,7 @@ mod tests {
         let env3 = Env {
             params: &map,
             voltages: &|name: &str| {
-                Err(ExprError {
+                Err(ExpressionError {
                     msg: format!("unknown node '{}' in expression", name),
                 })
             },

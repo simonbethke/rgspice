@@ -6,11 +6,11 @@
 //! divergences and stage status are in `docs/porting-plan.md`.
 
 mod error;
-mod expr;
+mod expression;
 mod lu;
 mod mna;
 mod netlist;
-mod nlin;
+mod nonlinear;
 mod op;
 mod options;
 mod parser;

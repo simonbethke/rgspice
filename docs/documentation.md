@@ -82,6 +82,34 @@ is the catalog of expected behavior per device family, plus netlists under
 
 ## Changelog
 
+- 2026-12-08 — Mechanical rename of cryptic identifiers (no behavior,
+  public-API, netlist-syntax or output change): `expr` → `expression`
+  (module/file, `ExprError`→`ExpressionError`, `ExpressionSource`, `ExprState`→
+  `ExpressionState`, `Device::Expr`→`Device::Expression`, `eval_expr`→`eval_expression`,
+  `load_exprs`→`load_expressions`, `fold_expr_params`→
+  `fold_expression_params`, `device_expr`→`device_expression`,
+  `rename_expr_nodes`→`rename_expression_nodes`,
+  `value_expr_start`→`value_expression_start`, `split_tok`→`split_token`);
+  `nlin` → `nonlinear` (module/file, `NlinCircuit`→`NonlinearCircuit`,
+  `NlinSolution`→`NonlinearSolution`, `expr_currents`/`expr_terminals`→
+  `expression_currents`/`expression_terminals`); `Tok`→`Token`,
+  `DevPrefix`→`DevicePrefix`, `Pm`→`ParamContext`, `Stmt`→`Statement`,
+  `FlatStmt`→`FlatStatement`, `SubDef`→`SubcktDefinition`,
+  `FormalCtx`→`FormalContext`, `lu::solve_u`→`solve_factorized`,
+  `diff_pow2`→`differentiate_pow`, `chk`→`check_range`, `err`→`error`,
+  `tok`→`token`, `pm`→`param_ctx`, `col`→`collector` (parser.rs only), and
+  local `s`→`stmt`/`sol`, `c`→`circuit`, `ex`/`xs`→expression-source/
+  state names. C-mirroring names (`dev_pnjlim`, `pt_*`, `gillespie_src`,
+  `PT_FUDGE`, …), single-letter matrix variables, the `VALUE={expr}`
+  syntax, `<tok>` placeholders and the bench label `expr:` are kept.
+- 2026-12-08 — R18 finished: real-Lumex re-measure (the open step from
+  the sparse investigation) via `RGSPICE_BENCH_NETLIST` on the 59.5 KB
+  `lumex-bench.net` from the webspice generator: wall min **44.9 ms**
+  (n = 123, 144 linear solves, load 5 % / expr 45 % / factor 51 %),
+  ~97× faster than the pre-optimization 4.34 s baseline and ~20× under
+  the "< 1 s" target. Decision recorded: keep dense; KLU stays a future
+  option gated on `.tran`/larger circuits hitting the cubic wall.
+  No production-code change; `open-tasks.md` R18 marked done.
 - 2026-12-08 — R17 follow-up (user decision): the subcircuit pin
   current switches to the exact internal-device-sum formula
   `i(<chain>:<port>) = Σ { I_into_D(n) : D internal to <chain>,
@@ -98,7 +126,7 @@ is the catalog of expected behavior per device family, plus netlists under
   subcircuit, after the device currents). Pin current = KCL complement of
   the external-device terminal currents at the pin net; nonlinear (`D`/
   `Q`/`J`) terminal currents come from a re-stamp of the converged state
-  (`NlinSolution` terminal vectors, gated on `Circuit.instances` so decks
+  (`NonlinearSolution` terminal vectors, gated on `Circuit.instances` so decks
   without subckts keep the previous cost). `Circuit.instances` recorded in
   `expand_x`. Contract in `netlist-subset.md` § "R17" and `spec.md`;
   tests `t17_*` (5). Known limitation (question pending, see § "R17 —
@@ -128,14 +156,14 @@ is the catalog of expected behavior per device family, plus netlists under
 - 2026-12-07 — R18 (`.op` solver performance, tube circuits) first step
   (`docs/open-tasks.md` R18): profiling of a synthetic 48-tube
   MaxTubes-style circuit (n = 336, release) showed 92 % of the solve in
-  `load_exprs` (per-iteration `differentiate` + eval) and 8 % in LU.
+  `load_expressions` (per-iteration `differentiate` + eval) and 8 % in LU.
   Two per-iteration optimizations, results bit-identical (the exact-value
   `t3_expr_*`/LU/MNA tests guard this): (1) Jacobian cache — derivative
   ASTs are structural, so they are precomputed once per expression in
-  `NlinCircuit::new` (`ExprState::jacs`, `expr::collect_node_refs`);
+  `NonlinearCircuit::new` (`ExpressionState::jacs`, `expression::collect_node_refs`);
   skipped unreferenced-node stamps are ±0.0 no-ops. (2) Flat matrix —
   `lu::Dense` (row-major `Vec<f64>`) replaces `Vec<Vec<f64>>` in
-  `solve`/`factor`/`refactor`/`solve_u`, `mna::System.a` and the `nlin`
+  `solve`/`factor`/`refactor`/`solve_factorized`, `mna::System.a` and the `nonlinear`
   matrix fields; `eliminate_step` no longer copies the pivot row
   (`split_at_mut`). New bench harness `rgspice-core/src/bench.rs`
   (ignored tests; `RGSPICE_BENCH_NETLIST` fixture protocol for the
@@ -203,7 +231,7 @@ is the catalog of expected behavior per device family, plus netlists under
   (`1e` moves from invalid to valid, `320V4` added); `.param`
   error-class test token `1abc` → `320V4` (`1abc` is now a valid value).
 - 2026-12-06 — R12 fixed (`docs/open-tasks.md`): char-boundary-safe prefix
-  checks. `is_multiplier` and `value_expr_start` in `parser.rs` sliced the
+  checks. `is_multiplier` and `value_expression_start` in `parser.rs` sliced the
   token by byte index (`tok[..2]` / `tok[..6]`), which panicked when that
   index fell inside a multi-byte UTF-8 character — reachable because `µ`
   (U+00B5) is a valid value suffix, so LTspice-style `1µ` values crashed
@@ -212,11 +240,11 @@ is the catalog of expected behavior per device family, plus netlists under
   `starts_with_prefix_ignore_ascii_case` that compares over `chars()`;
   behavior for ASCII tokens is unchanged (`value=µ` still matches the
   `VALUE=` prefix, the expression body fails later). Tests
-  `multiplier_token`/`value_expr_token` extended with non-ASCII cases
+  `multiplier_token`/`value_expression_token` extended with non-ASCII cases
   (failing tests first, per repo convention). No contract change.
 - 2026-12-05 — R11 done (`docs/open-tasks.md`): `K` mutual inductance
   lines. `netlist.rs` gains `Device::Mutual` (name + two inductor refs +
-  `k`; no nodes, no branch); `parser.rs` gains `DevPrefix::Mutual` +
+  `k`; no nodes, no branch); `parser.rs` gains `DevicePrefix::Mutual` +
   `device_mutual` (exactly 3 tokens — a missing `k` is rejected, a recorded
   divergence from C's default-0; `k` at a value position with T1a
   substitution) and the `resolve_mutual` post-pass (forward references
@@ -261,7 +289,7 @@ is the catalog of expected behavior per device family, plus netlists under
   `dtemp`); `parser.rs` gains `parse_model_jfet` (level dispatch — only
   level 1 ported, everything else `jfet model level <n> not supported`)
   and `device_jfet` (leading value = instance area, overriding `area=`;
-  instance params case-sensitive, model params case-insensitive); `nlin.rs`
+  instance params case-sensitive, model params case-insensitive); `nonlinear.rs`
   gains `JfetState` with the C-faithful Sydney-University channel
   equations (`jfetload.c:252-326`; the textbook variant is `#ifdef notdef`
   in C and not ported), the temperature formulas (`tSatCur`/`tThreshold`/
@@ -321,8 +349,8 @@ is the catalog of expected behavior per device family, plus netlists under
   `time`/`tnom` resolve to the LTspice defaults (1e-12/27/0/27) as a
   case-insensitive fallback **after** the scope lookup — a user `.param`,
   instance value, or formal default of the same name wins. Applied at both
-  resolution points (`expr::eval_inner` `Node::Param` and
-  `parser::fold_expr_params`), so `.param` expressions, `VALUE={expr}`
+  resolution points (`expression::eval_inner` `Node::Param` and
+  `parser::fold_expression_params`), so `.param` expressions, `VALUE={expr}`
   sources, and solver re-evaluations see them; unknown names keep
   `unknown parameter '<p>' in expression`. Not applied at plain value
   positions (`R1 1 0 {gmin}` stays `invalid value '{gmin}'`). Unblocks the
@@ -331,11 +359,11 @@ is the catalog of expected behavior per device family, plus netlists under
   built-in identifiers are `time`/`temper`/`hertz` + `e`/`pi`,
   `inpptree.c:1341–1357`/`:187–191`). Contract: `netlist-subset.md`
   "R6 — built-in expression parameters"; tests `t6_builtin_*` (required
-  cases 9–12) + `expr.rs` unit tests.
+  cases 9–12) + `expression.rs` unit tests.
 - 2026-12-05 — R6 done (`docs/open-tasks.md`): `.param` expression values.
   Shared helper `param_value(raw, scope, line)`: plain `value_with_params`
-  first (unit suffixes stay backward compatible), else `expr::parse` +
-  `expr::eval` with a voltage closure that always errors (`V(...)` has no
+  first (unit suffixes stay backward compatible), else `expression::parse` +
+  `expression::eval` with a voltage closure that always errors (`V(...)` has no
   circuit context in a `.param`); a parse failure keeps the stage-1
   `invalid value '<tok>'` error, so `1k*2` (no implicit multiplication) is
   rejected rather than mis-reported as an unknown parameter. Top-level
@@ -486,7 +514,7 @@ is the catalog of expected behavior per device family, plus netlists under
   `porting-plan.md` is set to `done`. C cross-checks against the ngspice
   reference remain a follow-up (no C toolchain on this host).
 - 2026-12-02 — Implemented S2.4 (voltage-controlled switch) against the
-  `netlist-subset.md` contract: `nlin.rs` gains `SwitchState` and the
+  `netlist-subset.md` contract: `nonlinear.rs` gains `SwitchState` and the
   faithful `.op` load per `swload.c` (JCT/FIX resolution from the
   `on`/`off` flag, FLOAT hysteresis-band state machine with the documented
   `state1 = 0` artifact, `noncon` on FLOAT state changes only, plain
@@ -503,7 +531,7 @@ is the catalog of expected behavior per device family, plus netlists under
   test and switch state-machine unit tests. C cross-checks remain a
   follow-up (no C toolchain).
 - 2026-12-02 — Implemented S2.3 (BJT npn/pnp) against the
-  `netlist-subset.md` contract: `nlin.rs` gains `BjtState` (temperature
+  `netlist-subset.md` contract: `nonlinear.rs` gains `BjtState` (temperature
   setup per `bjttemp.c`: `CKTnomTemp`-based tnom, area/areab/areac scaling,
   SPICE2 leakage compat, `tVcrit`/`tSubVcrit`) and the faithful `.op` load
   per `bjtload.c` (JCT/FIX/FLOAT init protocol, `DEVpnjlim` limiting with
@@ -518,7 +546,7 @@ is the catalog of expected behavior per device family, plus netlists under
   (hand-computed), reworked the placeholder test, and BJT unit tests (all
   green). C cross-checks remain a follow-up (no C toolchain).
 - 2026-12-02 — Implemented S2.2 (diode level 1 + nonlinear solver) against
-  the `netlist-subset.md` contract: new `nlin.rs` with the faithful C
+  the `netlist-subset.md` contract: new `nonlinear.rs` with the faithful C
   `CKTop` ladder (plain `NIiter` pass, `dynamic_gmin` → `new_gmin` or
   `spice3_gmin`, `gillespie_src`/`spice3_src`, final `operating point did
   not converge`), the `NIiter` protocol (JCT→FIX→FLOAT, KLU-style full
@@ -527,7 +555,7 @@ is the catalog of expected behavior per device family, plus netlists under
   level-1 model (temperature formulas, breakdown fixed point, `DEVpnjlim`
   limiting with the shifted breakdown form, knee correction, `CKTgmin` in
   the load, `CKTdiagGmin` on every diagonal); `lu.rs` gains
-  `Factor`/`factor`/`refactor`/`solve_u`; diodes are solved in `.op`, Q/S
+  `Factor`/`factor`/`refactor`/`solve_factorized`; diodes are solved in `.op`, Q/S
   are rejected with the new interim error `nonlinear devices are not yet
   supported — stage S2.3`; diode model `ikf`/`ikr` < `1e-28` is a
   parse-time hard error (C warns on stderr and disables the knee

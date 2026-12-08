@@ -6,7 +6,7 @@
 //! "S2 — solver", "Diode", "BJT", "Switch" and "Ladders".
 
 use crate::error::{Error, Result};
-use crate::expr;
+use crate::expression;
 use crate::lu::{self, Factor};
 use crate::mna;
 use crate::netlist::{
@@ -808,7 +808,7 @@ pub(crate) struct SwitchState {
 
 /// One R3 behavioral `VALUE={expr}` E/G source (docs "R3"): the parsed
 /// expression (parameters folded at parse time) and its MNA coordinates.
-struct ExprState {
+struct ExpressionState {
     /// Output positive node (external index); `None` when grounded.
     pos: Option<usize>,
     /// Output negative node (external index); `None` when grounded.
@@ -818,7 +818,7 @@ struct ExprState {
     /// Branch row of an `E` source (full index); `None` for `G` lines.
     branch: Option<usize>,
     /// The parsed expression.
-    expr: expr::Node,
+    expression: expression::Node,
     /// Netlist line (error reporting).
     line: u32,
     /// R18: precomputed Jacobian ASTs — `(external node index, ∂expr/∂v(n))`
@@ -828,7 +828,7 @@ struct ExprState {
     /// Nodes outside this list contribute a ±0.0 Jacobian entry, whose
     /// stamps and `jsum` terms are bit-identical no-ops (matrix entries
     /// start at +0.0 and only ever receive `+=`, so they are never −0.0).
-    jacs: Vec<(usize, expr::Node)>,
+    jacs: Vec<(usize, expression::Node)>,
     /// R17: the constant part `f(rhs_old) − Σ J_k·rhs_old[k]` of the last
     /// load's linearization; the stamped `G` output current at the final
     /// solution is `i0 + Σ J_k(rhs_old)·x[k]` (docs "R17 — Terminal
@@ -840,28 +840,28 @@ struct ExprState {
 /// parameter map is empty (the parser folds parameters to constants at
 /// parse time); node voltages come from `sol` by name (`0`/`gnd` → 0.0,
 /// an unknown name is an error).
-fn eval_expr(
-    x_expr: &expr::Node,
+fn eval_expression(
+    x_expr: &expression::Node,
     sol: &[f64],
     node_names: &[String],
-) -> std::result::Result<f64, expr::ExprError> {
+) -> std::result::Result<f64, expression::ExpressionError> {
     let params: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
-    let voltages = |name: &str| -> std::result::Result<f64, expr::ExprError> {
+    let voltages = |name: &str| -> std::result::Result<f64, expression::ExpressionError> {
         if name == "0" || name == "gnd" {
             return Ok(0.0);
         }
         match node_names.iter().position(|n| n == name) {
             Some(i) => Ok(sol[i]),
-            None => Err(expr::ExprError {
+            None => Err(expression::ExpressionError {
                 msg: format!("unknown node '{name}' in expression"),
             }),
         }
     };
-    let env = expr::Env {
+    let env = expression::Env {
         params: &params,
         voltages: &voltages,
     };
-    expr::eval(x_expr, &env)
+    expression::eval(x_expr, &env)
 }
 
 /// Per-solve timing breakdown for the R18 bench harness (test-only; the
@@ -869,10 +869,10 @@ fn eval_expr(
 #[cfg(test)]
 #[derive(Debug, Default)]
 pub(crate) struct BenchCounters {
-    /// Time in `load` excluding the `load_exprs` part.
+    /// Time in `load` excluding the `load_expressions` part.
     pub load_ns: u128,
-    /// Time in `load_exprs` (expression evaluation + differentiation).
-    pub expr_ns: u128,
+    /// Time in `load_expressions` (expression evaluation + differentiation).
+    pub expression_ns: u128,
     /// Time in `factorize_and_solve` (LU factor/refactor + back-substitution).
     pub factor_ns: u128,
     /// Number of linear solves (`factorize_and_solve` calls).
@@ -882,7 +882,7 @@ pub(crate) struct BenchCounters {
 /// The full nonlinear circuit: the base (linear) MNA system extended with
 /// prime nodes, the diode, BJT and switch states and the `NIiter`
 /// bookkeeping.
-pub(crate) struct NlinCircuit {
+pub(crate) struct NonlinearCircuit {
     /// Base matrix in full-system coordinates (no `diagGmin`).
     base_full_a: lu::Dense,
     /// Base right-hand side (source-induced) in full-system coordinates.
@@ -904,8 +904,8 @@ pub(crate) struct NlinCircuit {
     /// Switch states in netlist order.
     switches: Vec<SwitchState>,
     /// R3 behavioral expression sources in netlist order.
-    exprs: Vec<ExprState>,
-    /// First expression-evaluation error (R3): set by `load_exprs` on an
+    expressions: Vec<ExpressionState>,
+    /// First expression-evaluation error (R3): set by `load_expressions` on an
     /// `f`-evaluation failure; aborts the iteration (`niiter`) and is
     /// reported by `solve` before the convergence check.
     eval_error: Option<Error>,
@@ -957,7 +957,7 @@ pub(crate) struct NlinCircuit {
     bench: BenchCounters,
 }
 
-impl NlinCircuit {
+impl NonlinearCircuit {
     /// Build the full-system base and the diode/BJT states. The parser
     /// guarantees every nonlinear device references a declared model of
     /// the right type; the lookup errors are kept for safety.
@@ -1090,7 +1090,7 @@ impl NlinCircuit {
         let mut bjts: Vec<BjtState> = Vec::new();
         let mut jfets: Vec<JfetState> = Vec::new();
         let mut switches: Vec<SwitchState> = Vec::new();
-        let mut exprs: Vec<ExprState> = Vec::new();
+        let mut expressions: Vec<ExpressionState> = Vec::new();
         for (di, d) in circuit.devices.iter().enumerate() {
             match d {
                 Device::Diode(dio) => {
@@ -1211,14 +1211,14 @@ impl NlinCircuit {
                         g: 0.0,
                     });
                 }
-                Device::Expr(ex) => {
+                Device::Expression(source) => {
                     // R3: the branch row of an E source shifts by the
                     // prime count (full-system coordinates).
                     // R18: cache the Jacobian ASTs for the referenced
                     // nodes (in `node_names` order so `jsum` accumulates
-                    // identically); see the `ExprState::jacs` doc comment.
+                    // identically); see the `ExpressionState::jacs` doc comment.
                     let mut refs: Vec<String> = Vec::new();
-                    expr::collect_node_refs(&ex.expr, &mut refs);
+                    expression::collect_node_refs(&source.expression, &mut refs);
                     let ref_set: std::collections::HashSet<&str> =
                         refs.iter().map(|s| s.as_str()).collect();
                     let mut jacs = Vec::new();
@@ -1228,24 +1228,24 @@ impl NlinCircuit {
                                 if let Some(&k) = ext_idx.get(name.as_str()) {
                                     jacs.push((
                                         k,
-                                        expr::differentiate(
-                                            &ex.expr,
-                                            &expr::DiffVar::Node(name.clone()),
+                                        expression::differentiate(
+                                            &source.expression,
+                                            &expression::DiffVar::Node(name.clone()),
                                         ),
                                     ));
                                 }
                             }
                         }
                     }
-                    exprs.push(ExprState {
-                        pos: idx_of(&ex.node_pos),
-                        neg: idx_of(&ex.node_neg),
-                        is_v: ex.is_v,
+                    expressions.push(ExpressionState {
+                        pos: idx_of(&source.node_pos),
+                        neg: idx_of(&source.node_neg),
+                        is_v: source.is_v,
                         branch: sys.branch_x[di].map(|b| b + n_prime),
-                        expr: ex.expr.clone(),
+                        expression: source.expression.clone(),
                         jacs,
                         i0: 0.0,
-                        line: ex.line,
+                        line: source.line,
                     });
                 }
                 _ => {}
@@ -1263,7 +1263,7 @@ impl NlinCircuit {
             bjts,
             jfets,
             switches,
-            exprs,
+            expressions,
             eval_error: None,
             rhs: vec![0.0; n],
             rhs_old: vec![0.0; n],
@@ -1338,12 +1338,12 @@ impl NlinCircuit {
         }
         #[cfg(test)]
         let t1 = t0.elapsed().as_nanos();
-        self.load_exprs(&rhs_old, &mut a, &mut b);
+        self.load_expressions(&rhs_old, &mut a, &mut b);
         #[cfg(test)]
         {
             let t2 = t0.elapsed().as_nanos();
             self.bench.load_ns += t1;
-            self.bench.expr_ns += t2 - t1;
+            self.bench.expression_ns += t2 - t1;
         }
         self.a = a;
         self.b = b;
@@ -1368,9 +1368,9 @@ impl NlinCircuit {
     ///   linear `f = gain·(v(cp) − v(cn))` reproduces the T1a Vccs
     ///   g-stamp with `i0 = 0`; row *k* = currents leaving node *k*, so
     ///   the source current `i0` leaves `pos` and enters `neg`).
-    fn load_exprs(&mut self, rhs_old: &[f64], a: &mut lu::Dense, b: &mut [f64]) {
-        for x in self.exprs.iter_mut() {
-            let f = match eval_expr(&x.expr, rhs_old, &self.node_names) {
+    fn load_expressions(&mut self, rhs_old: &[f64], a: &mut lu::Dense, b: &mut [f64]) {
+        for x in self.expressions.iter_mut() {
+            let f = match eval_expression(&x.expression, rhs_old, &self.node_names) {
                 Ok(v) => v,
                 Err(e) => {
                     self.eval_error = Some(Error::at(e.msg, x.line));
@@ -1380,10 +1380,10 @@ impl NlinCircuit {
             // The Jacobian row at the previous iterate. R18: only the
             // referenced nodes (cached in `x.jacs`, in `node_names` order)
             // contribute; all others give a ±0.0 entry that is a bit no-op
-            // (see the `ExprState::jacs` doc comment).
+            // (see the `ExpressionState::jacs` doc comment).
             let mut jsum = 0.0; // Σ J_k·v_k_old
             for (k, d) in x.jacs.iter() {
-                let j = eval_expr(d, rhs_old, &self.node_names).unwrap_or(0.0);
+                let j = eval_expression(d, rhs_old, &self.node_names).unwrap_or(0.0);
                 jsum += j * rhs_old[*k];
                 if x.is_v {
                     if let Some(jr) = x.branch {
@@ -1559,7 +1559,7 @@ impl NlinCircuit {
         if !keep_reorder {
             self.should_reorder = false;
         }
-        match lu::solve_u(&a, &b) {
+        match lu::solve_factorized(&a, &b) {
             Ok(x) => {
                 self.rhs = x;
                 Ok(())
@@ -2473,7 +2473,7 @@ fn restamped_terminals(a: &lu::Dense, b: &[f64], x: &[f64], rows: &[Option<usize
 }
 
 /// The solved nonlinear `.op` point.
-pub(crate) struct NlinSolution {
+pub(crate) struct NonlinearSolution {
     /// External node names (first appearance).
     pub(crate) node_names: Vec<String>,
     /// Solution in full-system coordinates (node voltages, prime voltages,
@@ -2491,7 +2491,7 @@ pub(crate) struct NlinSolution {
     /// R3 expression-source currents in netlist order: the branch current
     /// for an `E` source (positive n+ → n−), the expression value for a
     /// `G` source.
-    pub(crate) expr_currents: Vec<f64>,
+    pub(crate) expression_currents: Vec<f64>,
     /// R17: per-diode terminal currents `[I(pos), I(neg)]` (current into
     /// the device), in netlist order; empty when the circuit has no `X`
     /// instance (the report does not need them).
@@ -2506,7 +2506,7 @@ pub(crate) struct NlinSolution {
     /// (an `E` source: the branch current; a `G` source: the stamped
     /// linearized output), in netlist order; empty without an `X`
     /// instance.
-    pub(crate) expr_terminals: Vec<[f64; 2]>,
+    pub(crate) expression_terminals: Vec<[f64; 2]>,
     /// Solve-time warnings (R8: the `fc > 0.95` depletion-cap clamp).
     pub(crate) warnings: Vec<String>,
     /// R18 bench timing breakdown (test builds only).
@@ -2516,8 +2516,8 @@ pub(crate) struct NlinSolution {
 
 /// Solve a circuit with nonlinear devices: the full `CKTop` chain (plain
 /// Newton pass, then the gmin/source ladders).
-pub(crate) fn solve(circuit: &Circuit) -> Result<NlinSolution> {
-    let mut nc = NlinCircuit::new(circuit)?;
+pub(crate) fn solve(circuit: &Circuit) -> Result<NonlinearSolution> {
+    let mut nc = NonlinearCircuit::new(circuit)?;
     let converged = if nc.noopiter {
         nc.ladders()
     } else {
@@ -2548,17 +2548,17 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<NlinSolution> {
         .collect();
     // R3: E sources report their branch current (positive n+ → n−); G
     // sources re-evaluate the expression at the final solution.
-    let mut expr_currents = Vec::with_capacity(nc.exprs.len());
-    for xs in &nc.exprs {
-        let i = if let Some(jr) = xs.branch {
+    let mut expression_currents = Vec::with_capacity(nc.expressions.len());
+    for state in &nc.expressions {
+        let i = if let Some(jr) = state.branch {
             x[jr]
         } else {
-            match eval_expr(&xs.expr, x, &nc.node_names) {
+            match eval_expression(&state.expression, x, &nc.node_names) {
                 Ok(v) => v,
-                Err(e) => return Err(Error::at(e.msg, xs.line)),
+                Err(e) => return Err(Error::at(e.msg, state.line)),
             }
         };
-        expr_currents.push(i);
+        expression_currents.push(i);
     }
     // R17: the subcircuit pin-current report needs every nonlinear
     // device's terminal currents at the converged point. Re-stamp each
@@ -2574,7 +2574,7 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<NlinSolution> {
     let mut diode_terminals = Vec::with_capacity(nc.diodes.len());
     let mut bjt_terminals = Vec::with_capacity(nc.bjts.len());
     let mut jfet_terminals = Vec::with_capacity(nc.jfets.len());
-    let mut expr_terminals = Vec::with_capacity(nc.exprs.len());
+    let mut expression_terminals = Vec::with_capacity(nc.expressions.len());
     if !circuit.instances.is_empty() {
         let phase = nc.phase;
         let gmin = nc.gmin;
@@ -2618,29 +2618,29 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<NlinSolution> {
             let t = restamped_terminals(&a, &b, x, &[q.drain, q.gate, q.source]);
             jfet_terminals.push([t[0], t[1], t[2]]);
         }
-        for xs in &nc.exprs {
-            let t = if xs.is_v {
+        for state in &nc.expressions {
+            let t = if state.is_v {
                 // E source: the branch current flows into n+ and out of n−.
-                let i = xs.branch.map(|j| x[j]).unwrap_or(0.0);
+                let i = state.branch.map(|j| x[j]).unwrap_or(0.0);
                 [i, -i]
             } else {
                 // G source: the stamped linearized output of the last
                 // load — `i0 + Σ J_k(rhs_old)·x[k]` (the Jacobian stays
-                // frozen at rhs_old, exactly as `load_exprs` stamps it).
+                // frozen at rhs_old, exactly as `load_expressions` stamps it).
                 // A grounded terminal has no row to read; it gets the KCL
                 // complement, and with both terminals grounded the device
                 // stamps nothing (docs R17).
-                if xs.pos.is_none() && xs.neg.is_none() {
+                if state.pos.is_none() && state.neg.is_none() {
                     [0.0, 0.0]
                 } else {
-                    let mut s = xs.i0;
-                    for (k, d) in &xs.jacs {
-                        s += eval_expr(d, rhs_old, &nc.node_names).unwrap_or(0.0) * x[*k];
+                    let mut s = state.i0;
+                    for (k, d) in &state.jacs {
+                        s += eval_expression(d, rhs_old, &nc.node_names).unwrap_or(0.0) * x[*k];
                     }
                     [s, -s]
                 }
             };
-            expr_terminals.push(t);
+            expression_terminals.push(t);
         }
     }
     // R8: the `fc` clamp warning, computed once per model from the raw
@@ -2656,18 +2656,18 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<NlinSolution> {
             _ => None,
         })
         .collect();
-    Ok(NlinSolution {
+    Ok(NonlinearSolution {
         node_names: nc.node_names.clone(),
         x: nc.rhs,
         diode_currents: nc.diodes.iter().map(|d| d.cd).collect(),
         bjt_currents: nc.bjts.iter().map(|q| q.m * q.cc).collect(),
         jfet_currents: nc.jfets.iter().map(|q| q.m * q.cdrain).collect(),
         switch_currents,
-        expr_currents,
+        expression_currents,
         diode_terminals,
         bjt_terminals,
         jfet_terminals,
-        expr_terminals,
+        expression_terminals,
         warnings,
         #[cfg(test)]
         bench: nc.bench,

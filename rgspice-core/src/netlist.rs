@@ -2,7 +2,7 @@
 //! in `docs/netlist-subset.md`; semantics are C-verified against
 //! `ngspice-ngspice/`.
 
-use crate::expr;
+use crate::expression;
 use crate::options::Options;
 
 /// The kind of a linear element (device prefix).
@@ -268,7 +268,7 @@ pub struct Mutual {
 /// A behavioral E/G source with a `VALUE={expr}` expression (R3, LTspice
 /// dialect; `.op` only — see docs "R3" in `netlist-subset.md`).
 #[derive(Debug, Clone, PartialEq)]
-pub struct ExprSource {
+pub struct ExpressionSource {
     /// Device name as written (unique across the netlist).
     pub name: String,
     /// Output positive terminal `n+`.
@@ -280,7 +280,7 @@ pub struct ExprSource {
     pub is_v: bool,
     /// The parsed expression; parameter references are folded to constants
     /// at parse time (scope-resolved), so evaluation needs voltages only.
-    pub expr: expr::Node,
+    pub expression: expression::Node,
     /// Netlist line of the source line; wraps runtime evaluation errors.
     pub line: u32,
 }
@@ -307,7 +307,7 @@ pub enum Device {
     /// A current-controlled current source (T1a, linear).
     Cccs(Cccs),
     /// A behavioral E/G source with `VALUE={expr}` (R3, nonlinear).
-    Expr(ExprSource),
+    Expression(ExpressionSource),
     /// A mutual inductance coupling (R11; no stamp in `.op`).
     Mutual(Mutual),
 }
@@ -325,7 +325,7 @@ impl Device {
             Device::Vvcs(d) => &d.name,
             Device::Vccs(d) => &d.name,
             Device::Cccs(d) => &d.name,
-            Device::Expr(d) => &d.name,
+            Device::Expression(d) => &d.name,
             Device::Mutual(m) => &m.name,
         }
     }
@@ -372,7 +372,7 @@ impl Device {
                 d.node_ctrl_neg.clone(),
             ],
             Device::Cccs(d) => vec![d.node_pos.clone(), d.node_neg.clone()],
-            Device::Expr(d) => vec![d.node_pos.clone(), d.node_neg.clone()],
+            Device::Expression(d) => vec![d.node_pos.clone(), d.node_neg.clone()],
             Device::Mutual(_) => Vec::new(),
         }
     }
@@ -384,7 +384,7 @@ impl Device {
         match self {
             Device::Lin(e) => matches!(e.kind, ElementKind::L | ElementKind::V),
             Device::Cvcs(_) | Device::Vvcs(_) => true,
-            Device::Expr(d) => d.is_v,
+            Device::Expression(d) => d.is_v,
             _ => false,
         }
     }

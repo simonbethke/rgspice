@@ -5,7 +5,7 @@ use crate::error::{Error, Result};
 use crate::lu;
 use crate::mna;
 use crate::netlist::{Circuit, Device, ElementKind, NodeRef};
-use crate::nlin;
+use crate::nonlinear;
 use crate::parser;
 
 /// One named waveform. For `.op`, `points` is `[0.0]` with the single value.
@@ -73,11 +73,11 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<SimulationResult> {
         bjt_currents,
         jfet_currents,
         switch_currents,
-        expr_currents,
+        expression_currents,
         diode_terminals,
         bjt_terminals,
         jfet_terminals,
-        expr_terminals,
+        expression_terminals,
         solver_warnings,
     ) = if circuit.devices.iter().any(|d| {
         matches!(
@@ -86,23 +86,23 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<SimulationResult> {
                 | Device::Bjt(_)
                 | Device::Jfet(_)
                 | Device::Switch(_)
-                | Device::Expr(_)
+                | Device::Expression(_)
         )
     }) {
-        let s = nlin::solve(circuit)?;
+        let sol = nonlinear::solve(circuit)?;
         (
-            s.node_names,
-            s.x,
-            Some(s.diode_currents),
-            Some(s.bjt_currents),
-            Some(s.jfet_currents),
-            Some(s.switch_currents),
-            Some(s.expr_currents),
-            Some(s.diode_terminals),
-            Some(s.bjt_terminals),
-            Some(s.jfet_terminals),
-            Some(s.expr_terminals),
-            s.warnings,
+            sol.node_names,
+            sol.x,
+            Some(sol.diode_currents),
+            Some(sol.bjt_currents),
+            Some(sol.jfet_currents),
+            Some(sol.switch_currents),
+            Some(sol.expression_currents),
+            Some(sol.diode_terminals),
+            Some(sol.bjt_terminals),
+            Some(sol.jfet_terminals),
+            Some(sol.expression_terminals),
+            sol.warnings,
         )
     } else {
         let sys = mna::assemble(circuit);
@@ -162,7 +162,7 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<SimulationResult> {
 
     // Device currents (netlist order). Diodes report the solver's `cd`,
     // BJTs `m·cc`, switches `g·(v(n+) − v(n−))`, R3 expression sources
-    // their `expr_currents` entry. The branch-current slots (L/V, the T1a
+    // their `expression_currents` entry. The branch-current slots (L/V, the T1a
     // `H`/`E` controlled voltage sources and the R3 `E`-expression
     // sources, netlist order) are counted from the end of the solution:
     // branch rows are the last rows in both the S1 and the S2
@@ -191,7 +191,7 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<SimulationResult> {
     let mut bjt_idx = 0usize;
     let mut jf_idx = 0usize;
     let mut sw_idx = 0usize;
-    let mut expr_idx = 0usize;
+    let mut expression_idx = 0usize;
     for (di, d) in circuit.devices.iter().enumerate() {
         let value = match d {
             Device::Lin(el) => {
@@ -268,16 +268,16 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<SimulationResult> {
                 sw_idx += 1;
                 v
             }
-            Device::Expr(_) => {
+            Device::Expression(_) => {
                 // R3: E sources report the branch current (positive
                 // n+ → n−), G sources the expression value — both taken
-                // from the final solution (`expr_currents`).
-                let v = expr_currents
+                // from the final solution (`expression_currents`).
+                let v = expression_currents
                     .as_ref()
-                    .and_then(|c| c.get(expr_idx))
+                    .and_then(|c| c.get(expression_idx))
                     .copied()
                     .unwrap_or(0.0);
-                expr_idx += 1;
+                expression_idx += 1;
                 v
             }
             // R11: a `K` mutual inductance has no terminals and no branch
@@ -390,8 +390,8 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<SimulationResult> {
                     let i = f.gain * branch(f.control_idx);
                     vec![i, -i]
                 }
-                Device::Expr(_) => {
-                    let t = expr_terminals
+                Device::Expression(_) => {
+                    let t = expression_terminals
                         .as_ref()
                         .and_then(|c| c.get(expr_t))
                         .copied()

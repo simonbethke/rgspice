@@ -14,15 +14,18 @@ fn close(a: f64, b: f64) -> bool {
 }
 
 /// Value of waveform `name` (panic message includes the name on failure).
-fn w(r: &SimulationResult, name: &str) -> f64 {
+fn waveform_value(r: &SimulationResult, name: &str) -> f64 {
     r.waveforms
         .iter()
-        .find(|w| w.name == name)
-        .map(|w| w.points[0])
+        .find(|waveform| waveform.name == name)
+        .map(|waveform| waveform.points[0])
         .unwrap_or_else(|| {
             panic!(
                 "waveform '{name}' missing (have {:?})",
-                r.waveforms.iter().map(|w| &w.name).collect::<Vec<_>>()
+                r.waveforms
+                    .iter()
+                    .map(|waveform| &waveform.name)
+                    .collect::<Vec<_>>()
             )
         })
 }
@@ -44,11 +47,11 @@ fn expect_err(input: &str, msg: &str, line: Option<u32>) {
 #[test]
 fn op_01_vdivider() {
     let r = simulate(".op\nV1 1 0 5\nR1 1 2 1k\nR2 2 0 4k\n").unwrap();
-    assert!(close(w(&r, "v(1)"), 5.0));
-    assert!(close(w(&r, "v(2)"), 4.0));
-    assert!(close(w(&r, "i(R1)"), 1e-3));
-    assert!(close(w(&r, "i(R2)"), 1e-3));
-    assert!(close(w(&r, "i(V1)"), -1e-3));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "v(2)"), 4.0));
+    assert!(close(waveform_value(&r, "i(R1)"), 1e-3));
+    assert!(close(waveform_value(&r, "i(R2)"), 1e-3));
+    assert!(close(waveform_value(&r, "i(V1)"), -1e-3));
     // Node order: first appearance 1, 0, 2 — reference reported where it appears.
     let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
     assert_eq!(
@@ -60,10 +63,10 @@ fn op_01_vdivider() {
 #[test]
 fn op_02_source_load() {
     let r = simulate(".op\nV1 1 0 5\nR1 1 0 1k\n").unwrap();
-    assert!(close(w(&r, "v(1)"), 5.0));
-    assert!(close(w(&r, "i(R1)"), 5e-3));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "i(R1)"), 5e-3));
     // Sign convention lock: a source delivering power reads negative a->b.
-    assert!(close(w(&r, "i(V1)"), -5e-3));
+    assert!(close(waveform_value(&r, "i(V1)"), -5e-3));
     let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
     assert_eq!(names, vec!["v(1)", "v(0)", "i(V1)", "i(R1)"]);
 }
@@ -71,28 +74,28 @@ fn op_02_source_load() {
 #[test]
 fn op_03_isrc_load() {
     let r = simulate(".op\nI1 1 0 2m\nR1 1 0 1k\n").unwrap();
-    assert!(close(w(&r, "v(1)"), 2.0));
-    assert!(close(w(&r, "i(I1)"), 2e-3));
-    assert!(close(w(&r, "i(R1)"), 2e-3));
+    assert!(close(waveform_value(&r, "v(1)"), 2.0));
+    assert!(close(waveform_value(&r, "i(I1)"), 2e-3));
+    assert!(close(waveform_value(&r, "i(R1)"), 2e-3));
 }
 
 #[test]
 fn op_04_inductor_dc() {
     let r = simulate(".op\nV1 1 0 5\nL1 1 2 1m\nR1 2 0 250\n").unwrap();
-    assert!(close(w(&r, "v(1)"), 5.0));
-    assert!(close(w(&r, "v(2)"), 5.0));
-    assert!(close(w(&r, "i(L1)"), 2e-2));
-    assert!(close(w(&r, "i(V1)"), -2e-2));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "v(2)"), 5.0));
+    assert!(close(waveform_value(&r, "i(L1)"), 2e-2));
+    assert!(close(waveform_value(&r, "i(V1)"), -2e-2));
 }
 
 #[test]
 fn op_05_cap_op_open() {
     let r = simulate(".op\nV1 1 0 3\nC1 1 2 10u\nR1 2 0 1k\n").unwrap();
-    assert!(close(w(&r, "v(1)"), 3.0));
-    assert!(close(w(&r, "v(2)"), 0.0));
-    assert!(close(w(&r, "i(C1)"), 0.0));
-    assert!(close(w(&r, "i(V1)"), 0.0));
-    assert!(close(w(&r, "i(R1)"), 0.0));
+    assert!(close(waveform_value(&r, "v(1)"), 3.0));
+    assert!(close(waveform_value(&r, "v(2)"), 0.0));
+    assert!(close(waveform_value(&r, "i(C1)"), 0.0));
+    assert!(close(waveform_value(&r, "i(V1)"), 0.0));
+    assert!(close(waveform_value(&r, "i(R1)"), 0.0));
 }
 
 #[test]
@@ -138,14 +141,14 @@ fn op_09_suffix_midnumber() {
     // Continuation (`+`) joins `V1 1 0` with `5`; `1k5`/`3k5` are mid-number
     // units (1500 / 3500 ohms). v2 = 5 * 3500 / 5000 = 3.5.
     let r = simulate(".op\nV1 1 0\n+ 5\nR1 1 2 1k5\nR2 2 0 3k5\n").unwrap();
-    assert!(close(w(&r, "v(1)"), 5.0));
-    assert!(close(w(&r, "v(2)"), 3.5));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "v(2)"), 3.5));
 }
 
 #[test]
 fn op_10_gnd_alias() {
     let r = simulate(".op\nV1 out gnd 5\nR1 out gnd 1k\n").unwrap();
-    assert!(close(w(&r, "v(out)"), 5.0));
+    assert!(close(waveform_value(&r, "v(out)"), 5.0));
     // Canonical node set contains `0`.
     let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
     assert!(names.contains(&"v(0)"));
@@ -155,22 +158,22 @@ fn op_10_gnd_alias() {
 #[test]
 fn op_11_negative_source() {
     let r = simulate(".op\nV1 1 0 -5\nR1 1 0 1k\n").unwrap();
-    assert!(close(w(&r, "v(1)"), -5.0));
-    assert!(close(w(&r, "i(R1)"), -5e-3));
-    assert!(close(w(&r, "i(V1)"), 5e-3));
+    assert!(close(waveform_value(&r, "v(1)"), -5.0));
+    assert!(close(waveform_value(&r, "i(R1)"), -5e-3));
+    assert!(close(waveform_value(&r, "i(V1)"), 5e-3));
 }
 
 #[test]
 fn op_12_ac_ignored_in_op() {
     let r = simulate(".op\nV1 1 0 DC 5 AC 10\nR1 1 0 1k\n").unwrap();
-    assert!(close(w(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
 }
 
 #[test]
 fn op_13_options_ok() {
     let r = simulate(".op\n.options reltol=1e-4 abstol=1e-12 gminfactor=20\nV1 1 0 5\nR1 1 0 1k\n")
         .unwrap();
-    assert!(close(w(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
 }
 
 // ── 14–19, 22: parse-time error table rows ───────────────────────────────
@@ -232,7 +235,7 @@ fn op_19_no_op() {
 #[test]
 fn op_20_end_stops_parsing() {
     let r = simulate(".op\nR1 1 0 1k\nV1 1 0 5\n.end\nV2 9 0 9\n").unwrap();
-    assert!(close(w(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
     let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
     assert_eq!(names, vec!["v(1)", "v(0)", "i(R1)", "i(V1)"]);
     assert!(!names.contains(&"v(9)"));
@@ -258,9 +261,9 @@ fn op_23_suffix_trailing_junk() {
     // `10PF` = 10p = 1e-11: the trailing `F` is ignored after the scale
     // char (C `inpeval.c:143-193` `default: break`). i(R1) = 5 / 1e-11.
     let r = simulate(".op\nV1 1 0 5\nR1 1 0 10PF\n").unwrap();
-    assert!(close(w(&r, "v(1)"), 5.0));
-    assert!(close(w(&r, "i(R1)"), 5e11));
-    assert!(close(w(&r, "i(V1)"), -5e11));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "i(R1)"), 5e11));
+    assert!(close(waveform_value(&r, "i(V1)"), -5e11));
 }
 
 #[test]
@@ -269,9 +272,9 @@ fn op_24_func_source_t0() {
     // `vsrcload.c:85-91`): `SINE(0 1 1k 0 0 90)` -> `Vo + Va*sin(90 deg)`
     // = 1 V, matching LTspice's `.op` behaviour.
     let r = simulate(".op\nV1 1 0 SINE(0 1 1k 0 0 90)\nR1 1 0 1k\n").unwrap();
-    assert!(close(w(&r, "v(1)"), 1.0));
-    assert!(close(w(&r, "i(R1)"), 1e-3));
-    assert!(close(w(&r, "i(V1)"), -1e-3));
+    assert!(close(waveform_value(&r, "v(1)"), 1.0));
+    assert!(close(waveform_value(&r, "i(R1)"), 1e-3));
+    assert!(close(waveform_value(&r, "i(V1)"), -1e-3));
 }
 
 #[test]
@@ -279,9 +282,9 @@ fn op_25_func_source_dc_wins() {
     // Row 25: an explicit `DC <v>` wins over the function (C
     // `vsrcload.c:75-83`, `VSRCdcGiven`).
     let r = simulate(".op\nV1 1 0 DC 5 SINE(0 1 1k)\nR1 1 0 1k\n").unwrap();
-    assert!(close(w(&r, "v(1)"), 5.0));
-    assert!(close(w(&r, "i(R1)"), 5e-3));
-    assert!(close(w(&r, "i(V1)"), -5e-3));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "i(R1)"), 5e-3));
+    assert!(close(waveform_value(&r, "i(V1)"), -5e-3));
 }
 
 // ── 21 row variants + remaining error-table rows ─────────────────────────
@@ -410,16 +413,16 @@ fn err_continuation_first() {
 fn continuation_with_comment_in_between() {
     // Comment lines are transparent: they do not break the chain.
     let r = simulate(".op\nV1 1 0\n* still building\n+ 5\nR1 1 0 1k\n").unwrap();
-    assert!(close(w(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
 }
 
 #[test]
 fn ac_only_source_zero_dc() {
     // `V 1 0 AC 5` → dc value 0 → v(1) = 0.
     let r = simulate(".op\nV1 1 0 AC 5\nR1 1 0 1k\n").unwrap();
-    assert!(close(w(&r, "v(1)"), 0.0));
-    assert!(close(w(&r, "i(V1)"), 0.0));
-    assert!(close(w(&r, "i(R1)"), 0.0));
+    assert!(close(waveform_value(&r, "v(1)"), 0.0));
+    assert!(close(waveform_value(&r, "i(V1)"), 0.0));
+    assert!(close(waveform_value(&r, "i(R1)"), 0.0));
 }
 
 #[test]
@@ -442,8 +445,8 @@ fn value_suffixes() {
 fn unit_case_insensitive_prefixes() {
     // Device prefixes are case-insensitive; the name remainder is not.
     let r = simulate(".op\nv1 1 0 5\nr2 1 0 1k\n").unwrap();
-    assert!(close(w(&r, "i(v1)"), -5e-3));
-    assert!(close(w(&r, "i(r2)"), 5e-3));
+    assert!(close(waveform_value(&r, "i(v1)"), -5e-3));
+    assert!(close(waveform_value(&r, "i(r2)"), 5e-3));
     // `V1` already defined as `v1`? No — different names, fine.
 }
 
@@ -474,40 +477,40 @@ fn expect_parse_err(input: &str, msg: &str, line: Option<u32>) {
     assert_eq!(e.line, line, "{}", d);
 }
 
-fn diode_of<'a>(c: &'a Circuit, name: &str) -> &'a Diode {
-    match c.devices.iter().find(|d| d.name() == name) {
+fn diode_of<'a>(circuit: &'a Circuit, name: &str) -> &'a Diode {
+    match circuit.devices.iter().find(|d| d.name() == name) {
         Some(Device::Diode(d)) => d,
         Some(other) => panic!("device '{name}' is not a diode: {other:?}"),
         None => panic!("device '{name}' not found"),
     }
 }
 
-fn bjt_of<'a>(c: &'a Circuit, name: &str) -> &'a Bjt {
-    match c.devices.iter().find(|d| d.name() == name) {
+fn bjt_of<'a>(circuit: &'a Circuit, name: &str) -> &'a Bjt {
+    match circuit.devices.iter().find(|d| d.name() == name) {
         Some(Device::Bjt(b)) => b,
         Some(other) => panic!("device '{name}' is not a bjt: {other:?}"),
         None => panic!("device '{name}' not found"),
     }
 }
 
-fn jfet_of<'a>(c: &'a Circuit, name: &str) -> &'a Jfet {
-    match c.devices.iter().find(|d| d.name() == name) {
+fn jfet_of<'a>(circuit: &'a Circuit, name: &str) -> &'a Jfet {
+    match circuit.devices.iter().find(|d| d.name() == name) {
         Some(Device::Jfet(j)) => j,
         Some(other) => panic!("device '{name}' is not a jfet: {other:?}"),
         None => panic!("device '{name}' not found"),
     }
 }
 
-fn switch_of<'a>(c: &'a Circuit, name: &str) -> &'a Switch {
-    match c.devices.iter().find(|d| d.name() == name) {
+fn switch_of<'a>(circuit: &'a Circuit, name: &str) -> &'a Switch {
+    match circuit.devices.iter().find(|d| d.name() == name) {
         Some(Device::Switch(s)) => s,
         Some(other) => panic!("device '{name}' is not a switch: {other:?}"),
         None => panic!("device '{name}' not found"),
     }
 }
 
-fn diode_model_of<'a>(c: &'a Circuit, name: &str) -> &'a DiodeModel {
-    match c.models.iter().find(|m| m.name == name) {
+fn diode_model_of<'a>(circuit: &'a Circuit, name: &str) -> &'a DiodeModel {
+    match circuit.models.iter().find(|m| m.name == name) {
         Some(m) => match &m.def {
             ModelDef::Diode(d) => d,
             other => panic!("model '{name}' is not a diode model: {other:?}"),
@@ -516,8 +519,8 @@ fn diode_model_of<'a>(c: &'a Circuit, name: &str) -> &'a DiodeModel {
     }
 }
 
-fn bjt_model_of<'a>(c: &'a Circuit, name: &str) -> &'a BjtModel {
-    match c.models.iter().find(|m| m.name == name) {
+fn bjt_model_of<'a>(circuit: &'a Circuit, name: &str) -> &'a BjtModel {
+    match circuit.models.iter().find(|m| m.name == name) {
         Some(m) => match &m.def {
             ModelDef::Bjt(b) => b,
             other => panic!("model '{name}' is not a bjt model: {other:?}"),
@@ -526,8 +529,8 @@ fn bjt_model_of<'a>(c: &'a Circuit, name: &str) -> &'a BjtModel {
     }
 }
 
-fn switch_model_of<'a>(c: &'a Circuit, name: &str) -> &'a SwitchModel {
-    match c.models.iter().find(|m| m.name == name) {
+fn switch_model_of<'a>(circuit: &'a Circuit, name: &str) -> &'a SwitchModel {
+    match circuit.models.iter().find(|m| m.name == name) {
         Some(m) => match &m.def {
             ModelDef::Switch(s) => s,
             other => panic!("model '{name}' is not a switch model: {other:?}"),
@@ -538,8 +541,8 @@ fn switch_model_of<'a>(c: &'a Circuit, name: &str) -> &'a SwitchModel {
 
 #[test]
 fn s2_diode_model_defaults() {
-    let c = parsed(".model DM d");
-    let m = diode_model_of(&c, "DM");
+    let circuit = parsed(".model DM d");
+    let m = diode_model_of(&circuit, "DM");
     assert_eq!(m.is, 1e-14);
     assert_eq!(m.n, 1.0);
     assert_eq!(m.mj, 0.5);
@@ -564,8 +567,8 @@ fn s2_diode_model_defaults() {
 
 #[test]
 fn s2_bjt_model_defaults() {
-    let c = parsed(".model BM npn");
-    let m = bjt_model_of(&c, "BM");
+    let circuit = parsed(".model BM npn");
+    let m = bjt_model_of(&circuit, "BM");
     assert_eq!(m.type_, 1);
     assert_eq!(m.subs, 1);
     assert_eq!(m.tnom, 300.15);
@@ -617,8 +620,8 @@ fn s2_bjt_model_defaults() {
 
 #[test]
 fn s2_switch_model_defaults() {
-    let c = parsed(".model SM sw");
-    let m = switch_model_of(&c, "SM");
+    let circuit = parsed(".model SM sw");
+    let m = switch_model_of(&circuit, "SM");
     assert_eq!(m.vt, 0.0);
     assert_eq!(m.vh, 0.0);
     assert_eq!(m.ron, None);
@@ -638,11 +641,11 @@ fn s2_diode_value_forms_and_aliases() {
         1e-10
     );
     // C aliases; units allowed.
-    let c = parsed(
+    let circuit = parsed(
         ".model DM d js 2e-14 m 0.7 pb 0.8 cj0 2p nz 2 vb 7.5 ik 1e-3 \
          ib 5e-3 rs 10 tt 1n eg 1.1 xti 2 fc 0.3 pj 4 area 2.5",
     );
-    let m = diode_model_of(&c, "DM");
+    let m = diode_model_of(&circuit, "DM");
     assert_eq!(m.is, 2e-14);
     assert_eq!(m.mj, 0.7);
     assert_eq!(m.vj, 0.8);
@@ -663,11 +666,11 @@ fn s2_diode_value_forms_and_aliases() {
 
 #[test]
 fn s2_bjt_aliases() {
-    let c = parsed(
+    let circuit = parsed(
         ".model BM npn va 100 ik 1e-3 c2 1e-9 vb 50 c4 2e-9 pe 0.8 me 0.5 \
          pc 0.7 mc 0.4 csub 1p ps 0.7 ms 0.1 nk 0.5 iss 1e-15 ns 2",
     );
-    let m = bjt_model_of(&c, "BM");
+    let m = bjt_model_of(&circuit, "BM");
     assert_eq!(m.vaf, Some(100.0));
     assert_eq!(m.ikf, Some(1e-3));
     assert_eq!(m.ise, Some(1e-9));
@@ -850,11 +853,11 @@ fn s2_flag_values_and_warnings() {
     assert!(bjt_model_of(&parsed(".model BM npn off=0"), "BM").def_off);
     expect_parse_err(".model DM d off=abc", "invalid value 'abc'", Some(1));
     // BJT `is <= 0` → warning + reset to the default.
-    let c = parsed(".model BM npn is=0");
-    let m = bjt_model_of(&c, "BM");
+    let circuit = parsed(".model BM npn is=0");
+    let m = bjt_model_of(&circuit, "BM");
     assert_eq!(m.is, 1e-16);
     assert_eq!(
-        c.warnings,
+        circuit.warnings,
         vec!["non-positive saturation current, using default 1e-16".to_string()]
     );
     // `nkf` > 1 is clamped; `iss=0` still counts as given.
@@ -956,18 +959,18 @@ fn s2_model_case_and_parens() {
     // The model name token is never split (name validation preserved).
     expect_parse_err(".model X(d d", "invalid model name 'X(d'", Some(1));
     // BJT: upper-case type token, pnp detection.
-    let c = parsed(".model BM PNP bf=50");
-    assert_eq!(bjt_model_of(&c, "BM").type_, -1);
-    assert_eq!(bjt_model_of(&c, "BM").bf, 50.0);
+    let circuit = parsed(".model BM PNP bf=50");
+    assert_eq!(bjt_model_of(&circuit, "BM").type_, -1);
+    assert_eq!(bjt_model_of(&circuit, "BM").bf, 50.0);
     // Switch: upper-case type and param name.
     assert_eq!(switch_model_of(&parsed(".model SM SW VT=1"), "SM").vt, 1.0);
     // Parens elsewhere are untouched: `.param` expressions keep their
     // tokenization, and `VALUE={expr}` sources (E/G only, R3) may contain
     // parens inside the braces.
     let r = simulate(".op\n.param x=(1+2)*3\nV1 1 0 {x}\n").unwrap();
-    assert!(close(w(&r, "v(1)"), 9.0));
+    assert!(close(waveform_value(&r, "v(1)"), 9.0));
     let r = simulate(".op\nE1 1 0 VALUE={(1+2)*3}\n").unwrap();
-    assert!(close(w(&r, "v(1)"), 9.0));
+    assert!(close(waveform_value(&r, "v(1)"), 9.0));
 }
 
 #[test]
@@ -1104,9 +1107,9 @@ fn s2_switch_instance() {
 #[test]
 fn s2_two_pass_ordering() {
     // Models may appear after the device lines that use them.
-    let c = parsed("D1 1 0 DM\n.model DM d is=2e-14");
-    assert_eq!(diode_of(&c, "D1").model, "DM");
-    assert_eq!(c.models.len(), 1);
+    let circuit = parsed("D1 1 0 DM\n.model DM d is=2e-14");
+    assert_eq!(diode_of(&circuit, "D1").model, "DM");
+    assert_eq!(circuit.models.len(), 1);
     // Pass 1 line order: an `.options` error precedes a device error.
     expect_parse_err(
         ".options bogus=1\nD1 1 0 NOPE",
@@ -1155,65 +1158,65 @@ fn s2_error_precedence() {
 #[test]
 fn t1a_vcvs_e_gain() {
     let r = simulate(".op\nV1 1 0 5\nR1 1 2 1k\nR2 2 0 1k\nE1 3 0 2 0 2\nR3 3 0 1k\n").unwrap();
-    assert!(close(w(&r, "v(2)"), 2.5));
-    assert!(close(w(&r, "v(3)"), 5.0));
-    assert!(close(w(&r, "i(E1)"), -5e-3));
-    assert!(close(w(&r, "i(R3)"), 5e-3));
-    assert!(close(w(&r, "i(V1)"), -2.5e-3));
+    assert!(close(waveform_value(&r, "v(2)"), 2.5));
+    assert!(close(waveform_value(&r, "v(3)"), 5.0));
+    assert!(close(waveform_value(&r, "i(E1)"), -5e-3));
+    assert!(close(waveform_value(&r, "i(R3)"), 5e-3));
+    assert!(close(waveform_value(&r, "i(V1)"), -2.5e-3));
 }
 
 #[test]
 fn t1a_vccs_g_gain() {
     let r = simulate(".op\nV1 1 0 5\nR1 1 0 1k\nG1 2 0 1 0 2m\nR2 2 0 500\n").unwrap();
-    assert!(close(w(&r, "i(G1)"), 1e-2));
+    assert!(close(waveform_value(&r, "i(G1)"), 1e-2));
     // The G source absorbs the current (passive sign convention, n+ → n−):
     // node 2 is pulled negative.
-    assert!(close(w(&r, "v(2)"), -5.0));
-    assert!(close(w(&r, "i(R2)"), -1e-2));
-    assert!(close(w(&r, "i(V1)"), -5e-3));
+    assert!(close(waveform_value(&r, "v(2)"), -5.0));
+    assert!(close(waveform_value(&r, "i(R2)"), -1e-2));
+    assert!(close(waveform_value(&r, "i(V1)"), -5e-3));
 }
 
 #[test]
 fn t1a_cccs_f_gain() {
     let r = simulate(".op\nV1 1 0 5\nR1 1 0 1k\nF1 2 0 V1 2\nR2 2 0 1k\n").unwrap();
-    assert!(close(w(&r, "i(V1)"), -5e-3));
-    assert!(close(w(&r, "i(F1)"), -1e-2));
+    assert!(close(waveform_value(&r, "i(V1)"), -5e-3));
+    assert!(close(waveform_value(&r, "i(F1)"), -1e-2));
     // i(F1) < 0: current actually flows into node 2, pulling it positive.
-    assert!(close(w(&r, "v(2)"), 10.0));
-    assert!(close(w(&r, "i(R2)"), 1e-2));
+    assert!(close(waveform_value(&r, "v(2)"), 10.0));
+    assert!(close(waveform_value(&r, "i(R2)"), 1e-2));
 }
 
 #[test]
 fn t1a_ccvs_h_gain() {
     let r = simulate(".op\nV1 1 0 5\nR1 1 0 1k\nH1 2 0 V1 2\nR2 2 0 1k\n").unwrap();
-    assert!(close(w(&r, "i(V1)"), -5e-3));
+    assert!(close(waveform_value(&r, "i(V1)"), -5e-3));
     // v(2) = gain · i(V1).
-    assert!(close(w(&r, "v(2)"), -0.01));
-    assert!(close(w(&r, "i(R2)"), -1e-5));
-    assert!(close(w(&r, "i(H1)"), 1e-5));
+    assert!(close(waveform_value(&r, "v(2)"), -0.01));
+    assert!(close(waveform_value(&r, "i(R2)"), -1e-5));
+    assert!(close(waveform_value(&r, "i(H1)"), 1e-5));
 }
 
 #[test]
 fn t1a_forward_ref() {
     // The controlling branch source V1 is declared after H1.
     let r = simulate(".op\nH1 2 0 V1 2\nV1 1 0 5\nR1 1 0 1k\nR2 2 0 1k\n").unwrap();
-    assert!(close(w(&r, "i(V1)"), -5e-3));
-    assert!(close(w(&r, "v(2)"), -0.01));
-    assert!(close(w(&r, "i(H1)"), 1e-5));
-    assert!(close(w(&r, "i(R2)"), -1e-5));
+    assert!(close(waveform_value(&r, "i(V1)"), -5e-3));
+    assert!(close(waveform_value(&r, "v(2)"), -0.01));
+    assert!(close(waveform_value(&r, "i(H1)"), 1e-5));
+    assert!(close(waveform_value(&r, "i(R2)"), -1e-5));
 }
 
 #[test]
 fn t1a_ccvs_controls_ccvs() {
     let r = simulate(".op\nV1 1 0 5\nR1 1 0 1k\nH1 2 0 V1 2\nR2 2 0 1k\nH2 3 0 H1 3\nR3 3 0 1k\n")
         .unwrap();
-    assert!(close(w(&r, "i(V1)"), -5e-3));
-    assert!(close(w(&r, "v(2)"), -0.01));
-    assert!(close(w(&r, "i(H1)"), 1e-5));
+    assert!(close(waveform_value(&r, "i(V1)"), -5e-3));
+    assert!(close(waveform_value(&r, "v(2)"), -0.01));
+    assert!(close(waveform_value(&r, "i(H1)"), 1e-5));
     // v(3) = 3 · i(H1); the chain stays in the microampere range.
-    assert!(close(w(&r, "v(3)"), 3e-5));
-    assert!(close(w(&r, "i(H2)"), -3e-8));
-    assert!(close(w(&r, "i(R3)"), 3e-8));
+    assert!(close(waveform_value(&r, "v(3)"), 3e-5));
+    assert!(close(waveform_value(&r, "i(H2)"), -3e-8));
+    assert!(close(waveform_value(&r, "i(R3)"), 3e-8));
 }
 
 #[test]
@@ -1274,22 +1277,22 @@ fn t1a_ctrl_extra_param_error() {
 #[test]
 fn t1a_param_subst_values() {
     let r = simulate(".param Rv=1k\n.param Vv=5\n.op\nV1 1 0 Vv\nR1 1 0 Rv\n").unwrap();
-    assert!(close(w(&r, "v(1)"), 5.0));
-    assert!(close(w(&r, "i(R1)"), 5e-3));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "i(R1)"), 5e-3));
 }
 
 #[test]
 fn t1a_param_subst_gain() {
     let r = simulate(".param g=2\n.op\nV1 1 0 5\nR1 1 2 1k\nR2 2 0 1k\nE1 3 0 2 0 g\nR3 3 0 1k\n")
         .unwrap();
-    assert!(close(w(&r, "v(3)"), 5.0));
-    assert!(close(w(&r, "i(E1)"), -5e-3));
+    assert!(close(waveform_value(&r, "v(3)"), 5.0));
+    assert!(close(waveform_value(&r, "i(E1)"), -5e-3));
 }
 
 #[test]
 fn t1a_param_redef_last_wins() {
     let r = simulate(".param Rv=1k\n.param Rv=2k\n.op\nV1 1 0 4\nR1 1 0 Rv\n").unwrap();
-    assert!(close(w(&r, "i(R1)"), 2e-3));
+    assert!(close(waveform_value(&r, "i(R1)"), 2e-3));
 }
 
 #[test]
@@ -1300,8 +1303,8 @@ fn t1a_param_undefined_error() {
 #[test]
 fn t1a_param_multi_pair_semicolon() {
     let r = simulate(".param Ra=1k ; Rb=2k\n.op\nV1 1 0 3\nR1 1 0 Ra\nR2 1 0 Rb\n").unwrap();
-    assert!(close(w(&r, "i(R1)"), 3e-3));
-    assert!(close(w(&r, "i(R2)"), 1.5e-3));
+    assert!(close(waveform_value(&r, "i(R1)"), 3e-3));
+    assert!(close(waveform_value(&r, "i(R2)"), 1.5e-3));
 }
 
 #[test]
@@ -1319,16 +1322,16 @@ fn t1a_param_in_model() {
     let r = simulate(".param Is=1e-14\n.op\nV1 1 0 5\nR1 1 2 1k\nD1 2 0 DM\n.model DM d is=Is\n")
         .unwrap();
     // Identical operating point to `s2_diode_clamp` (is = 1e-14, n = 1).
-    let v2 = w(&r, "v(2)");
+    let v2 = waveform_value(&r, "v(2)");
     assert!((v2 - 0.6928).abs() <= 0.005, "v(2)={v2}");
-    let id = w(&r, "i(D1)");
+    let id = waveform_value(&r, "i(D1)");
     assert!((id - 4.307e-3).abs() <= 5e-5, "i(D1)={id}");
 }
 
 #[test]
 fn t1a_param_in_options() {
     let r = simulate(".param pt=1e-13\n.options pivtol=pt\n.op\nV1 1 0 5\nR1 1 0 1k\n").unwrap();
-    assert!(close(w(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
 }
 
 #[test]
@@ -1338,9 +1341,9 @@ fn t1a_param_in_instance() {
     )
     .unwrap();
     // area 10 ⇒ is·10 = 1e-13: the drop is lower (−vt·ln 10 ≈ −0.0595).
-    let v2 = w(&r, "v(2)");
+    let v2 = waveform_value(&r, "v(2)");
     assert!((v2 - 0.6337).abs() <= 0.005, "v(2)={v2}");
-    let id = w(&r, "i(D1)");
+    let id = waveform_value(&r, "i(D1)");
     assert!((id - 4.366e-3).abs() <= 5e-5, "i(D1)={id}");
 }
 
@@ -1351,13 +1354,13 @@ fn t1a_nlin_path_vcvs() {
     )
     .unwrap();
     // Nonlinear path: the E branch row rides on the base MNA matrix.
-    let v2 = w(&r, "v(2)");
+    let v2 = waveform_value(&r, "v(2)");
     assert!((v2 - 0.6928).abs() <= 0.005, "v(2)={v2}");
-    let v3 = w(&r, "v(3)");
+    let v3 = waveform_value(&r, "v(3)");
     assert!((v3 - 1.3856).abs() <= 0.01, "v(3)={v3}");
-    let ie = w(&r, "i(E1)");
+    let ie = waveform_value(&r, "i(E1)");
     assert!((ie + 1.3856e-3).abs() <= 5e-5, "i(E1)={ie}");
-    let id = w(&r, "i(D1)");
+    let id = waveform_value(&r, "i(D1)");
     assert!((id - 4.307e-3).abs() <= 5e-5, "i(D1)={id}");
 }
 
@@ -1367,14 +1370,14 @@ fn t1a_nlin_path_ccvs() {
         ".op\nV1 1 0 5\nR1 1 2 1k\nD1 2 0 DM\nH1 3 0 V1 2\nR3 3 0 1k\n.model DM d is=1e-14 n=1\n",
     )
     .unwrap();
-    let v2 = w(&r, "v(2)");
+    let v2 = waveform_value(&r, "v(2)");
     assert!((v2 - 0.6928).abs() <= 0.005, "v(2)={v2}");
-    let iv = w(&r, "i(V1)");
+    let iv = waveform_value(&r, "i(V1)");
     assert!((iv + 4.307e-3).abs() <= 5e-5, "i(V1)={iv}");
     // v(3) = 2 · i(V1) ≈ −8.614 mV (millivolt, not volt).
-    let v3 = w(&r, "v(3)");
+    let v3 = waveform_value(&r, "v(3)");
     assert!((v3 + 8.614e-3).abs() <= 1e-4, "v(3)={v3}");
-    let ih = w(&r, "i(H1)");
+    let ih = waveform_value(&r, "i(H1)");
     assert!((ih - 8.614e-6).abs() <= 1e-7, "i(H1)={ih}");
 }
 
@@ -1392,9 +1395,9 @@ fn t1a_v_line_stays_independent() {
 fn s2_diode_clamp() {
     let r = simulate(".op\nV1 1 0 5\nR1 1 2 1k\nD1 2 0 DM\n.model DM d is=1e-14 n=1").unwrap();
     // The diode clamps node 2 near its forward drop; I(D1) ≈ (5 − v2)/1k.
-    let v2 = w(&r, "v(2)");
+    let v2 = waveform_value(&r, "v(2)");
     assert!((v2 - 0.6928).abs() <= 0.005, "v(2)={v2}");
-    let id = w(&r, "i(D1)");
+    let id = waveform_value(&r, "i(D1)");
     assert!((id - 4.307e-3).abs() <= 5e-5, "i(D1)={id}");
     // Waveform order: nodes first appearance, then device currents.
     let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
@@ -1404,7 +1407,7 @@ fn s2_diode_clamp() {
     );
     // KCL at node 2 closes to the convergence tolerance: i(R1) flows
     // into node 2, i(D1) (anode at 2) flows out.
-    let i_r1 = w(&r, "i(R1)");
+    let i_r1 = waveform_value(&r, "i(R1)");
     assert!((i_r1 - id).abs() <= 2e-3, "i(R1)={i_r1} i(D1)={id}");
 }
 
@@ -1415,9 +1418,9 @@ fn s2_diode_off_op() {
     // diode stamps like a normal diode (C-faithful, R9), so `.op` converges
     // to the same operating point as `s2_diode_clamp`.
     let r = simulate(".op\nV1 1 0 5\nR1 1 2 1k\nD1 2 0 DM off\n.model DM d is=1e-14 n=1").unwrap();
-    let v2 = w(&r, "v(2)");
+    let v2 = waveform_value(&r, "v(2)");
     assert!((v2 - 0.6928).abs() <= 0.005, "v(2)={v2}");
-    let id = w(&r, "i(D1)");
+    let id = waveform_value(&r, "i(D1)");
     assert!((id - 4.307e-3).abs() <= 5e-5, "i(D1)={id}");
 }
 
@@ -1428,9 +1431,9 @@ fn s2_model_case_paren() {
     // paren form, upper-case value suffix) must give the same operating
     // point as `s2_diode_clamp`.
     let r = simulate(".op\nV1 1 0 5\nR1 1 2 1k\nD1 2 0 DM\n.model DM D(IS=1E-14 N=1)").unwrap();
-    let v2 = w(&r, "v(2)");
+    let v2 = waveform_value(&r, "v(2)");
     assert!((v2 - 0.6928).abs() <= 0.005, "v(2)={v2}");
-    let id = w(&r, "i(D1)");
+    let id = waveform_value(&r, "i(D1)");
     assert!((id - 4.307e-3).abs() <= 5e-5, "i(D1)={id}");
 }
 
@@ -1442,9 +1445,9 @@ fn s2_gmin_visible() {
         ".op\n.options gmin=1e-6\nV1 1 0 5\nR1 1 2 1M\nD1 0 2 DM\n.model DM d is=1e-14 n=1",
     )
     .unwrap();
-    let v2 = w(&r, "v(2)");
+    let v2 = waveform_value(&r, "v(2)");
     assert!((v2 - 2.5).abs() <= 0.01, "v(2)={v2}");
-    let id = w(&r, "i(D1)");
+    let id = waveform_value(&r, "i(D1)");
     assert!((id - (-2.5e-6)).abs() <= 1e-9, "i(D1)={id}");
 }
 
@@ -1454,13 +1457,13 @@ fn s2_diode_hard_convergence() {
     // (not bv = 5), so the clamp sits at about 5.04 V with a few mA.
     let r =
         simulate(".op\nV1 1 0 10\nR1 1 2 1k\nD1 0 2 DM\n.model DM d is=1e-14 n=1 bv=5").unwrap();
-    let v2 = w(&r, "v(2)");
+    let v2 = waveform_value(&r, "v(2)");
     assert!((5.02..=5.065).contains(&v2), "v(2)={v2}");
-    let id = w(&r, "i(D1)");
+    let id = waveform_value(&r, "i(D1)");
     assert!(id < 0.0, "i(D1)={id}");
     assert!((1e-3..=1.3e-2).contains(&id.abs()), "i(D1)={id}");
     // KCL residual: convergence tolerance, not machine precision.
-    let i_r1 = w(&r, "i(R1)");
+    let i_r1 = waveform_value(&r, "i(R1)");
     assert!((i_r1 + id).abs() <= 2e-3, "i(R1)={i_r1} i(D1)={id}");
 }
 
@@ -1490,7 +1493,7 @@ fn s2_diode_ikf_ikr_too_small() {
     // (5−v2)/1k ≈ sqrt(is·ikf·e^{v2/vte})).
     let r =
         simulate(".op\nV1 1 0 5\nR1 1 2 1k\nD1 2 0 DM\n.model DM d is=1e-14 ikf=1e-28").unwrap();
-    let v2 = w(&r, "v(2)");
+    let v2 = waveform_value(&r, "v(2)");
     assert!((v2 - 2.1973).abs() <= 0.02, "v(2)={v2}");
 }
 
@@ -1504,11 +1507,11 @@ fn s2_bjt_bias() {
         ".op\nVcc 1 0 10\nRb 1 2 1M\nRc 1 3 1k\nQ1 2 3 0 QM\n.model QM npn is=1e-16 bf=100 ne=1",
     )
     .unwrap();
-    let v2 = w(&r, "v(2)");
+    let v2 = waveform_value(&r, "v(2)");
     assert!((v2 - 0.772).abs() <= 0.01, "v(2)={v2}");
-    let iq = w(&r, "i(Q1)");
+    let iq = waveform_value(&r, "i(Q1)");
     assert!((iq - 9.1e-4).abs() <= 1e-4, "i(Q1)={iq}");
-    let v3 = w(&r, "v(3)");
+    let v3 = waveform_value(&r, "v(3)");
     assert!((v3 - 9.08).abs() <= 0.05, "v(3)={v3}");
     // Waveform order: nodes first appearance, then device currents.
     let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
@@ -1518,7 +1521,7 @@ fn s2_bjt_bias() {
     );
     // KCL at node 3 closes to the convergence tolerance: i(Rc) flows into
     // node 3, i(Q1) (collector) flows out.
-    let i_rc = w(&r, "i(Rc)");
+    let i_rc = waveform_value(&r, "i(Rc)");
     assert!((i_rc - iq).abs() <= 2e-3, "i(Rc)={i_rc} i(Q1)={iq}");
 }
 
@@ -1532,9 +1535,9 @@ fn s2_switch_on_off() {
         ".op\nV1 1 0 10\nR1 1 2 1k\nVc 3 0 5\nS1 2 0 3 0 M\n.model M sw vt=0 vh=0 ron=1k roff=1T",
     )
     .unwrap();
-    let v2 = w(&r, "v(2)");
+    let v2 = waveform_value(&r, "v(2)");
     assert!((v2 - 5.0).abs() <= 0.01, "v(2)={v2}");
-    let is = w(&r, "i(S1)");
+    let is = waveform_value(&r, "i(S1)");
     assert!((is - 5e-3).abs() <= 5e-5, "i(S1)={is}");
     // Waveform order: nodes first appearance, then device currents.
     let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
@@ -1549,9 +1552,9 @@ fn s2_switch_on_off() {
         ".op\nV1 1 0 10\nR1 1 2 1k\nVc 3 0 0\nS1 2 0 3 0 M\n.model M sw vt=1 vh=0 ron=1k roff=1T",
     )
     .unwrap();
-    let v2 = w(&r, "v(2)");
+    let v2 = waveform_value(&r, "v(2)");
     assert!((v2 - 10.0).abs() <= 0.01, "v(2)={v2}");
-    let is = w(&r, "i(S1)");
+    let is = waveform_value(&r, "i(S1)");
     assert!((is - 1e-11).abs() <= 5e-11, "i(S1)={is}");
 }
 
@@ -1574,8 +1577,8 @@ fn t1b_basic_subckt() {
         "x1 1 0 r",
     ]))
     .unwrap();
-    assert!(close(w(&r, "v(1)"), 5.0));
-    assert!(close(w(&r, "i(R.x1.R1)"), 5e-3));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 5e-3));
     // Flattened: both ports map to 1/0, so no `x1.…` node survives.
     // R17: the pin currents are appended after the device currents.
     let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
@@ -1598,9 +1601,9 @@ fn t1b_subckt_internal_node() {
     ]))
     .unwrap();
     // Internal node `m` lives in the `x1` body → renamed `x1.m`, mid-divider.
-    assert!(close(w(&r, "v(x1.m)"), 2.5));
-    assert!(close(w(&r, "i(R.x1.R1)"), 2.5e-3));
-    assert!(close(w(&r, "i(R.x1.R2)"), 2.5e-3));
+    assert!(close(waveform_value(&r, "v(x1.m)"), 2.5));
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 2.5e-3));
+    assert!(close(waveform_value(&r, "i(R.x1.R2)"), 2.5e-3));
     let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
     assert_eq!(
         names,
@@ -1632,10 +1635,10 @@ fn t1b_two_instances() {
     ]))
     .unwrap();
     // The two instances are independent: distinct renamed nodes/devices.
-    assert!(close(w(&r, "v(x1.m)"), 2.5));
-    assert!(close(w(&r, "v(x2.m)"), 5.0));
-    assert!(close(w(&r, "i(R.x1.R1)"), 2.5e-3));
-    assert!(close(w(&r, "i(R.x2.R1)"), 5e-3));
+    assert!(close(waveform_value(&r, "v(x1.m)"), 2.5));
+    assert!(close(waveform_value(&r, "v(x2.m)"), 5.0));
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 2.5e-3));
+    assert!(close(waveform_value(&r, "i(R.x2.R1)"), 5e-3));
     let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
     assert_eq!(
         names,
@@ -1677,9 +1680,9 @@ fn t1b_nested_subckt() {
     // Node `m` lives in the `out` body → chain `x9`; the inner device gets
     // the full chain `x9.x1`. 5 V across R1 + R2 = 2 kΩ → 2.5 mA, midpoint
     // at `x9.m`.
-    assert!(close(w(&r, "v(x9.m)"), 2.5));
-    assert!(close(w(&r, "i(R.x9.x1.R1)"), 2.5e-3));
-    assert!(close(w(&r, "i(R.x9.R2)"), 2.5e-3));
+    assert!(close(waveform_value(&r, "v(x9.m)"), 2.5));
+    assert!(close(waveform_value(&r, "i(R.x9.x1.R1)"), 2.5e-3));
+    assert!(close(waveform_value(&r, "i(R.x9.R2)"), 2.5e-3));
     let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
     // R17: parents before children — `x9`, then the inner `x9.x1`.
     assert_eq!(
@@ -1711,8 +1714,8 @@ fn t1b_ground_not_renamed() {
     ]))
     .unwrap();
     // Ground is checked before the port table: `0` stays `0` (no `x1.0`).
-    assert!(close(w(&r, "v(1)"), 5.0));
-    assert!(close(w(&r, "i(R.x1.R1)"), 5e-3));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 5e-3));
     let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
     assert_eq!(
         names,
@@ -1735,13 +1738,13 @@ fn t1b_model_rename() {
     .unwrap();
     // The body `.model` becomes `x1:md` and D1's reference follows; the
     // series diode clamps with the same bands as the S2 5 V clamp case.
-    let drop = w(&r, "v(1)") - w(&r, "v(x1.m)");
+    let drop = waveform_value(&r, "v(1)") - waveform_value(&r, "v(x1.m)");
     assert!((drop - 0.6928).abs() <= 0.005, "drop={drop}");
-    let vm = w(&r, "v(x1.m)");
+    let vm = waveform_value(&r, "v(x1.m)");
     assert!((vm - 4.3072).abs() <= 0.005, "v(x1.m)={vm}");
-    let id = w(&r, "i(D.x1.D1)");
+    let id = waveform_value(&r, "i(D.x1.D1)");
     assert!((id - 4.307e-3).abs() <= 5e-5, "i(D.x1.D1)={id}");
-    let ir = w(&r, "i(R.x1.R1)");
+    let ir = waveform_value(&r, "i(R.x1.R1)");
     assert!((ir - id).abs() <= 1e-6, "i(R.x1.R1)={ir} i(D.x1.D1)={id}");
     // Waveform order: the body splices in at the `X` line, after `V1`.
     let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
@@ -1777,16 +1780,16 @@ fn t1b_model_rename_distinct() {
     .unwrap();
     // Two distinct models `x1:md` / `x2:md`; both diodes conduct
     // independently (drops differ by vt·ln(i2/i1) ≈ 20 mV).
-    let d1 = w(&r, "v(1)") - w(&r, "v(x1.m)");
-    let d2 = w(&r, "v(2)") - w(&r, "v(x2.m)");
+    let d1 = waveform_value(&r, "v(1)") - waveform_value(&r, "v(x1.m)");
+    let d2 = waveform_value(&r, "v(2)") - waveform_value(&r, "v(x2.m)");
     assert!((d1 - 0.6928).abs() <= 0.005, "drop1={d1}");
     assert!((d2 - 0.7127).abs() <= 0.005, "drop2={d2}");
-    let vm1 = w(&r, "v(x1.m)");
-    let vm2 = w(&r, "v(x2.m)");
+    let vm1 = waveform_value(&r, "v(x1.m)");
+    let vm2 = waveform_value(&r, "v(x2.m)");
     assert!((vm1 - 4.3072).abs() <= 0.005, "v(x1.m)={vm1}");
     assert!((vm2 - 9.2873).abs() <= 0.005, "v(x2.m)={vm2}");
-    let id1 = w(&r, "i(D.x1.D1)");
-    let id2 = w(&r, "i(D.x2.D1)");
+    let id1 = waveform_value(&r, "i(D.x1.D1)");
+    let id2 = waveform_value(&r, "i(D.x2.D1)");
     assert!((id1 - 4.307e-3).abs() <= 5e-5, "i(D.x1.D1)={id1}");
     assert!((id2 - 9.287e-3).abs() <= 1e-4, "i(D.x2.D1)={id2}");
     let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
@@ -1825,8 +1828,8 @@ fn t1b_param_override() {
     ]))
     .unwrap();
     // Instance value beats the subckt default; x1 keeps the default.
-    assert!(close(w(&r, "i(R.x1.R1)"), 5e-3));
-    assert!(close(w(&r, "i(R.x2.R1)"), 2.5e-3));
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 5e-3));
+    assert!(close(waveform_value(&r, "i(R.x2.R1)"), 2.5e-3));
 }
 
 #[test]
@@ -1842,7 +1845,7 @@ fn t1b_param_default_beats_global() {
     ]))
     .unwrap();
     // The subckt default (1k) wins over the global `.param R=100`.
-    assert!(close(w(&r, "i(R.x1.R1)"), 5e-3));
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 5e-3));
 }
 
 #[test]
@@ -1858,7 +1861,7 @@ fn t1b_param_instance_beats_global() {
     ]))
     .unwrap();
     // The instance value beats the global `.param R=100`.
-    assert!(close(w(&r, "i(R.x1.R1)"), 5e-3));
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 5e-3));
 }
 
 #[test]
@@ -1874,7 +1877,7 @@ fn t1b_param_global_fallback() {
     ]))
     .unwrap();
     // No instance value and no default → the global `.param R=100` applies.
-    assert!(close(w(&r, "i(R.x1.R1)"), 1e-1));
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 1e-1));
 }
 
 #[test]
@@ -1890,7 +1893,7 @@ fn t1b_body_param_local() {
     ]))
     .unwrap();
     // A body `.param` is applied in the instance scope (K = 2 kΩ).
-    assert!(close(w(&r, "i(R.x1.R1)"), 2.5e-3));
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 2.5e-3));
 }
 
 #[test]
@@ -1926,7 +1929,7 @@ fn t1b_inline_pair_form() {
     ]))
     .unwrap();
     // Inline `pname=value` formal + instance override.
-    assert!(close(w(&r, "i(R.x1.R1)"), 2.5e-3));
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 2.5e-3));
 }
 
 #[test]
@@ -1958,7 +1961,7 @@ fn t1b_unmatched_param_inert() {
         "x1 1 0 r Q=2k",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(R.x1.R1)"), 5e-3));
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 5e-3));
 }
 
 #[test]
@@ -2091,7 +2094,7 @@ fn t1b_digit_start_param_name() {
         "x1 1 0 r 1R=2k",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(R.x1.R1)"), 5e-3));
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 5e-3));
 }
 
 #[test]
@@ -2111,8 +2114,8 @@ fn t1b_maxtubes_style_names() {
         "x2 1 0 12L8GT_180V",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(R.x1.R1)"), 5e-3));
-    assert!(close(w(&r, "i(R.x2.R2)"), 2.5e-3));
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 5e-3));
+    assert!(close(waveform_value(&r, "i(R.x2.R2)"), 2.5e-3));
 }
 
 #[test]
@@ -2129,7 +2132,7 @@ fn t1b_injected_param_in_body() {
         "x1 1 0 tri MU=2k",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(R.x1.R1)"), 2.5e-3));
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 2.5e-3));
 }
 
 #[test]
@@ -2149,8 +2152,8 @@ fn t1b_injected_param_beats_global() {
         "x2 2 0 tri",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(R.x1.R1)"), 2.5e-3));
-    assert!(close(w(&r, "i(R.x2.R1)"), 1e-1));
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 2.5e-3));
+    assert!(close(waveform_value(&r, "i(R.x2.R1)"), 1e-1));
 }
 
 #[test]
@@ -2203,8 +2206,8 @@ fn t1b_include_splices_netlist() {
     let inc = dir.join("inc.inc");
     std::fs::write(&inc, "R1 in 0 1k\nV1 in 0 1\n").unwrap();
     let r = simulate(&format!(".op\n.include {}\n", inc.display())).unwrap();
-    assert!(close(w(&r, "v(in)"), 1.0));
-    assert!(close(w(&r, "i(R1)"), 1e-3));
+    assert!(close(waveform_value(&r, "v(in)"), 1.0));
+    assert!(close(waveform_value(&r, "i(R1)"), 1e-3));
 }
 
 #[test]
@@ -2221,8 +2224,8 @@ fn t1b_include_nested_relative_to_including_file() {
         sub.join("outer.inc").display()
     ))
     .unwrap();
-    assert!(close(w(&r, "v(in)"), 1.0));
-    assert!(close(w(&r, "i(R1)"), 1e-3));
+    assert!(close(waveform_value(&r, "v(in)"), 1.0));
+    assert!(close(waveform_value(&r, "i(R1)"), 1e-3));
 }
 
 #[test]
@@ -2245,8 +2248,8 @@ fn t1b_include_quoted_path_and_lib_alias() {
     std::fs::write(&lib, "R1 in 0 1k\nV1 in 0 1\n").unwrap();
     let quoted = lib.display().to_string().replace('\\', "/");
     let r = simulate(&format!(".op\n.lib \"{}\"\n", quoted)).unwrap();
-    assert!(close(w(&r, "v(in)"), 1.0));
-    assert!(close(w(&r, "i(R1)"), 1e-3));
+    assert!(close(waveform_value(&r, "v(in)"), 1.0));
+    assert!(close(waveform_value(&r, "i(R1)"), 1e-3));
 }
 
 #[test]
@@ -2275,10 +2278,10 @@ fn t3_brace_subst_global() {
     // form (T1a) coexists in the same deck.
     let r = simulate(".param Rv=2k\n.param g=10\n.op\nV1 1 0 5\nR1 1 0 {Rv}\nR2 1 0 Rv\nE1 2 0 1 0 {g}\nR3 2 0 1k\n")
         .unwrap();
-    assert!(close(w(&r, "i(R1)"), 2.5e-3)); // 5 V / 2k (brace form)
-    assert!(close(w(&r, "i(R2)"), 2.5e-3)); // bare form still works
-    assert!(close(w(&r, "v(2)"), 50.0)); // gain 10 * v(1) = 50 V
-    assert!(close(w(&r, "i(R3)"), 50e-3));
+    assert!(close(waveform_value(&r, "i(R1)"), 2.5e-3)); // 5 V / 2k (brace form)
+    assert!(close(waveform_value(&r, "i(R2)"), 2.5e-3)); // bare form still works
+    assert!(close(waveform_value(&r, "v(2)"), 50.0)); // gain 10 * v(1) = 50 V
+    assert!(close(waveform_value(&r, "i(R3)"), 50e-3));
 }
 
 #[test]
@@ -2297,8 +2300,8 @@ fn t3_brace_subckt_scope() {
         "x2 1 0 r",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(R.x1.R1)"), 1.25e-3)); // 5 V / 4k override
-    assert!(close(w(&r, "i(R.x2.R1)"), 5e-3)); // 5 V / 1k global fallback
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 1.25e-3)); // 5 V / 4k override
+    assert!(close(waveform_value(&r, "i(R.x2.R1)"), 5e-3)); // 5 V / 1k global fallback
 }
 
 #[test]
@@ -2315,7 +2318,7 @@ fn t3_brace_formal_default() {
         "x1 1 0 r",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(R.x1.R1)"), 2.5e-3)); // 5 V / 2k formal default
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 2.5e-3)); // 5 V / 2k formal default
 }
 
 #[test]
@@ -2331,7 +2334,7 @@ fn t3_brace_digit_start_name() {
         "x1 1 0 r 5k=1k",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(R.x1.R1)"), 5e-3)); // 5 V / 1k
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 5e-3)); // 5 V / 1k
 }
 
 #[test]
@@ -2395,7 +2398,7 @@ fn t3_brace_options_value() {
     // substitution applies there); the resolved value passes the option's
     // own numeric grammar.
     let r = simulate(".param t=27\n.options temp={t}\n.op\nV1 1 0 5\nR1 1 0 1k\n").unwrap();
-    assert!(close(w(&r, "i(R1)"), 5e-3));
+    assert!(close(waveform_value(&r, "i(R1)"), 5e-3));
 }
 
 #[test]
@@ -2423,12 +2426,12 @@ fn t3_expr_e_equiv_linear() {
     let r =
         simulate(".op\nV1 in 0 5\nE1 a 0 VALUE={10*V(in)}\nE2 b 0 in 0 10\nR1 a 0 1k\nR2 b 0 1k\n")
             .unwrap();
-    assert!(close(w(&r, "v(a)"), 50.0));
-    assert!(close(w(&r, "v(b)"), 50.0));
-    assert!(close(w(&r, "i(E1)"), -0.05));
-    assert!(close(w(&r, "i(E2)"), -0.05));
-    assert!(close(w(&r, "i(R1)"), 0.05));
-    assert!(close(w(&r, "i(R2)"), 0.05));
+    assert!(close(waveform_value(&r, "v(a)"), 50.0));
+    assert!(close(waveform_value(&r, "v(b)"), 50.0));
+    assert!(close(waveform_value(&r, "i(E1)"), -0.05));
+    assert!(close(waveform_value(&r, "i(E2)"), -0.05));
+    assert!(close(waveform_value(&r, "i(R1)"), 0.05));
+    assert!(close(waveform_value(&r, "i(R2)"), 0.05));
 }
 
 #[test]
@@ -2443,9 +2446,9 @@ fn t3_expr_maxtubes_g() {
     // v(8) = −3.2 instead (the Jacobian row hides nothing: J·v7 = 0.024
     // enters the row either way).
     let r = simulate(".param EX=1.5\n.param KG1=1000\n.op\nV1 7 0 4\nG1 8 0 VALUE={(PWR(V(7,0),EX)+PWRS(V(7,0),EX))/KG1}\nR1 8 0 100\n").unwrap();
-    assert!(close(w(&r, "i(G1)"), 0.016));
-    assert!(close(w(&r, "v(8)"), -1.6));
-    assert!(close(w(&r, "i(R1)"), -0.016));
+    assert!(close(waveform_value(&r, "i(G1)"), 0.016));
+    assert!(close(waveform_value(&r, "v(8)"), -1.6));
+    assert!(close(waveform_value(&r, "i(R1)"), -0.016));
 }
 
 #[test]
@@ -2459,9 +2462,9 @@ fn t3_expr_triode_log() {
     let r =
         simulate(".op\nV1 g 0 2\nG1 0 out VALUE={1e-3*LOG(1+EXP(V(g)))}\nR1 out 0 1k\n").unwrap();
     let f = 1e-3 * (1.0 + 2.0f64.exp()).ln();
-    assert!(close(w(&r, "v(out)"), 1000.0 * f));
-    assert!(close(w(&r, "i(G1)"), f));
-    assert!(close(w(&r, "i(R1)"), f));
+    assert!(close(waveform_value(&r, "v(out)"), 1000.0 * f));
+    assert!(close(waveform_value(&r, "i(G1)"), f));
+    assert!(close(waveform_value(&r, "i(R1)"), f));
 }
 
 #[test]
@@ -2473,10 +2476,10 @@ fn t3_expr_ternary_if() {
         ".op\nV1 in 0 3\nE1 x 0 VALUE={IF(V(in)>5,1e-3,-1e-3)}\nE2 y 0 VALUE={V(in)>2 ? 2e-3 : -2e-3}\nE3 z 0 VALUE={V(in)>=3}\nE4 w 0 VALUE={V(in)!=3}\n",
     )
     .unwrap();
-    assert!(close(w(&r, "v(x)"), -1e-3)); // IF: 3 > 5 false → else branch
-    assert!(close(w(&r, "v(y)"), 2e-3)); // ternary: 3 > 2 true → then branch
-    assert!(close(w(&r, "v(z)"), 1.0)); // 3 >= 3 → 1
-    assert!(close(w(&r, "v(w)"), 0.0)); // 3 != 3 → 0 (cmp0 exact-zero)
+    assert!(close(waveform_value(&r, "v(x)"), -1e-3)); // IF: 3 > 5 false → else branch
+    assert!(close(waveform_value(&r, "v(y)"), 2e-3)); // ternary: 3 > 2 true → then branch
+    assert!(close(waveform_value(&r, "v(z)"), 1.0)); // 3 >= 3 → 1
+    assert!(close(waveform_value(&r, "v(w)"), 0.0)); // 3 != 3 → 0 (cmp0 exact-zero)
 }
 
 #[test]
@@ -2526,7 +2529,7 @@ fn t3_expr_errors() {
     // braces transparently, so the body parses and evaluates — v(2) =
     // 10·v(1) = 50.
     let r = simulate(".op\nV1 1 0 5\nE1 2 0 VALUE={10*V(1)\n").unwrap();
-    assert!(close(w(&r, "v(2)"), 50.0));
+    assert!(close(waveform_value(&r, "v(2)"), 50.0));
 }
 
 #[test]
@@ -2551,15 +2554,15 @@ fn t3_expr_maxtubes_subckt() {
         ".op\n.subckt tube g p k\nR2 e 0 {RL}\nE1 e 0 VALUE={MU*V(g,k)}\nG1 p k VALUE={KG*PWR(V(e,0),1.5)}\n.ends\nV1 g 0 0.5\nV2 vc 0 10\nRp vc p 10k\nx1 g p 0 tube MU=40 KG=0.00001 RL=10000\nV3 g2 0 0.5\nRp2 vc p2 10k\nx2 g2 p2 0 tube MU=20 KG=0.00001 RL=10000\n",
     )
     .unwrap();
-    assert!(close(w(&r, "v(x1.e)"), 20.0));
-    assert!(close(w(&r, "i(R.x1.R2)"), 2e-3));
-    assert!(close(w(&r, "i(E.x1.E1)"), -2e-3));
-    assert!(close(w(&r, "i(G.x1.G1)"), 8.94427191e-4));
-    assert!(close(w(&r, "v(p)"), 1.05572809));
-    assert!(close(w(&r, "v(x2.e)"), 10.0));
-    assert!(close(w(&r, "i(R.x2.R2)"), 1e-3));
-    assert!(close(w(&r, "i(G.x2.G1)"), 3.16227766e-4));
-    assert!(close(w(&r, "v(p2)"), 6.83772234));
+    assert!(close(waveform_value(&r, "v(x1.e)"), 20.0));
+    assert!(close(waveform_value(&r, "i(R.x1.R2)"), 2e-3));
+    assert!(close(waveform_value(&r, "i(E.x1.E1)"), -2e-3));
+    assert!(close(waveform_value(&r, "i(G.x1.G1)"), 8.94427191e-4));
+    assert!(close(waveform_value(&r, "v(p)"), 1.05572809));
+    assert!(close(waveform_value(&r, "v(x2.e)"), 10.0));
+    assert!(close(waveform_value(&r, "i(R.x2.R2)"), 1e-3));
+    assert!(close(waveform_value(&r, "i(G.x2.G1)"), 3.16227766e-4));
+    assert!(close(waveform_value(&r, "v(p2)"), 6.83772234));
 }
 
 // ── R6: `.param` expressions (the 12 rows of "R6 — required test cases" plus
@@ -2579,9 +2582,9 @@ fn t6_param_expr_mul() {
         "R2 1 0 {z}",
     ]))
     .unwrap();
-    assert!(close(w(&r, "v(1)"), 5.0));
-    assert!(close(w(&r, "i(R1)"), 5.0 / 6.0));
-    assert!(close(w(&r, "i(R2)"), 5.0 / 7.0));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "i(R1)"), 5.0 / 6.0));
+    assert!(close(waveform_value(&r, "i(R2)"), 5.0 / 7.0));
 }
 
 #[test]
@@ -2596,7 +2599,7 @@ fn t6_param_reverse_order() {
         "R1 1 0 {a}",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(R1)"), 2.5));
+    assert!(close(waveform_value(&r, "i(R1)"), 2.5));
 }
 
 #[test]
@@ -2614,7 +2617,7 @@ fn t6_formal_default_instance_value() {
         "x1 1 0 s params: a=5",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(R.x1.R1)"), 0.5));
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 0.5));
 }
 
 #[test]
@@ -2632,7 +2635,7 @@ fn t6_formal_default_global_param() {
         "x1 1 0 s params: a=5",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(R.x1.R1)"), 5.0 / 12.0));
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 5.0 / 12.0));
 }
 
 #[test]
@@ -2662,7 +2665,7 @@ fn t6_param_plain_suffix_unchanged() {
     // Row 7 (backward compat): a plain S1 value with a unit suffix stays
     // valid — stage 1 accepts it unchanged.
     let r = simulate(&nl(&[".op", ".param p=1Meg", "V1 1 0 5", "R1 1 0 {p}"])).unwrap();
-    assert!(close(w(&r, "i(R1)"), 5e-6));
+    assert!(close(waveform_value(&r, "i(R1)"), 5e-6));
 }
 
 #[test]
@@ -2713,10 +2716,10 @@ fn t6_pot_log_body_expressions() {
         "x1 in out 0 pot_log params: R=1Meg Val=50",
     ]))
     .unwrap();
-    assert!(close(w(&r, "v(out)"), v_out));
-    assert!(close(w(&r, "i(R.x1.R1)"), (5.0 - v_out) / ra));
-    assert!(close(w(&r, "i(R.x1.R2)"), v_out / rb));
-    assert!(close(w(&r, "i(R.x1.R3)"), v_out / 1000.0));
+    assert!(close(waveform_value(&r, "v(out)"), v_out));
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), (5.0 - v_out) / ra));
+    assert!(close(waveform_value(&r, "i(R.x1.R2)"), v_out / rb));
+    assert!(close(waveform_value(&r, "i(R.x1.R3)"), v_out / 1000.0));
 }
 
 #[test]
@@ -2732,8 +2735,8 @@ fn t6_builtin_gmin_default() {
         "R2 1 0 {y}",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(R1)"), 5.0));
-    assert!(close(w(&r, "i(R2)"), 5e12));
+    assert!(close(waveform_value(&r, "i(R1)"), 5.0));
+    assert!(close(waveform_value(&r, "i(R2)"), 5e12));
 }
 
 #[test]
@@ -2748,7 +2751,7 @@ fn t6_builtin_user_param_wins() {
         "R1 1 0 {y}",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(R1)"), 5.0 / 6.0));
+    assert!(close(waveform_value(&r, "i(R1)"), 5.0 / 6.0));
 }
 
 #[test]
@@ -2774,9 +2777,9 @@ fn t6_builtin_instance_scope_gmin() {
         "R3 out 0 1k",
     ]))
     .unwrap();
-    assert!(close(w(&r, "v(out)"), v_out));
-    assert!(close(w(&r, "i(R.x1.R1)"), (5.0 - v_out) / ra));
-    assert!(close(w(&r, "i(R.x1.R2)"), v_out / rb));
+    assert!(close(waveform_value(&r, "v(out)"), v_out));
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), (5.0 - v_out) / ra));
+    assert!(close(waveform_value(&r, "i(R.x1.R2)"), v_out / rb));
 }
 
 #[test]
@@ -2792,8 +2795,8 @@ fn t6_builtin_expr_source_fold() {
         "R1 8 0 1k",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(G1)"), 4e-3));
-    assert!(close(w(&r, "v(8)"), -4.0));
+    assert!(close(waveform_value(&r, "i(G1)"), 4e-3));
+    assert!(close(waveform_value(&r, "v(8)"), -4.0));
 }
 
 // ── R8: JFET (J lines, `.model njf|pjf`) ───────────────────────────────────
@@ -2811,10 +2814,10 @@ fn t8_jfet_njf_saturation() {
         ".model MODJ NJF VTO=-3 BETA=1E-4",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(J1)"), 1e-4));
-    assert!(close(w(&r, "v(1)"), -2.0));
-    assert!(close(w(&r, "v(2)"), 5.0));
-    assert!(close(w(&r, "i(VDD)"), -1e-4));
+    assert!(close(waveform_value(&r, "i(J1)"), 1e-4));
+    assert!(close(waveform_value(&r, "v(1)"), -2.0));
+    assert!(close(waveform_value(&r, "v(2)"), 5.0));
+    assert!(close(waveform_value(&r, "i(VDD)"), -1e-4));
 }
 
 #[test]
@@ -2831,7 +2834,7 @@ fn t8_jfet_njf_linear() {
         ".model MODJ NJF VTO=-3 BETA=1E-4",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(J1)"), 7.5e-5));
+    assert!(close(waveform_value(&r, "i(J1)"), 7.5e-5));
 }
 
 #[test]
@@ -2848,7 +2851,7 @@ fn t8_jfet_njf_inverse() {
         ".model MODJ NJF VTO=-3 BETA=1E-4",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(J1)"), -1.25e-4));
+    assert!(close(waveform_value(&r, "i(J1)"), -1.25e-4));
 }
 
 #[test]
@@ -2863,9 +2866,9 @@ fn t8_jfet_cutoff() {
         ".model MODJ NJF VTO=-3 BETA=1E-4",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(J1)"), 0.0));
-    assert!(close(w(&r, "v(1)"), -4.0));
-    assert!(close(w(&r, "v(2)"), 5.0));
+    assert!(close(waveform_value(&r, "i(J1)"), 0.0));
+    assert!(close(waveform_value(&r, "v(1)"), -4.0));
+    assert!(close(waveform_value(&r, "v(2)"), 5.0));
 }
 
 #[test]
@@ -2881,7 +2884,7 @@ fn t8_jfet_pjf_polarity() {
         ".model MPJ PJF VTO=-2 BETA=1E-4",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(J1)"), -1.25e-4));
+    assert!(close(waveform_value(&r, "i(J1)"), -1.25e-4));
 }
 
 #[test]
@@ -2902,13 +2905,13 @@ fn t8_jfet_gate_diode_reverse() {
         ".model MODJ NJF",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(J1)"), 0.0));
+    assert!(close(waveform_value(&r, "i(J1)"), 0.0));
     // The gmin-scale gate-diode currents shift node 2 by ~5e-10 V plus the
     // diag-gmin perturbation; the manual 1e-7 band absorbs them (the
     // `close()` band is too tight for this node).
-    assert!((w(&r, "v(2)") - (-2.5)).abs() < 1e-7);
-    assert!(close(w(&r, "v(4)"), 5.0));
-    assert!(close(w(&r, "i(R3)"), 0.0));
+    assert!((waveform_value(&r, "v(2)") - (-2.5)).abs() < 1e-7);
+    assert!(close(waveform_value(&r, "v(4)"), 5.0));
+    assert!(close(waveform_value(&r, "i(R3)"), 0.0));
 }
 
 #[test]
@@ -2928,12 +2931,12 @@ fn t8_jfet_rd_rs_prime_nodes() {
         ".model MODJ NJF VTO=-3 BETA=1E-4 RD=200 RS=100",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(J1)"), i));
-    assert!(close(w(&r, "i(R3)"), i));
-    assert!(close(w(&r, "v(1)"), -2.0));
+    assert!(close(waveform_value(&r, "i(J1)"), i));
+    assert!(close(waveform_value(&r, "i(R3)"), i));
+    assert!(close(waveform_value(&r, "v(1)"), -2.0));
     // v(2) = 5 − 1000·i; the solver's node-voltage corrections (~1e-8) are
     // larger than the `close()` band, so a manual 1e-7 tolerance.
-    assert!((w(&r, "v(2)") - (5.0 - 1000.0 * i)).abs() < 1e-7);
+    assert!((waveform_value(&r, "v(2)") - (5.0 - 1000.0 * i)).abs() < 1e-7);
 }
 
 #[test]
@@ -2955,10 +2958,10 @@ fn t8_jfet_no_prime_nodes_when_rd_rs_zero() {
         names,
         vec!["v(5)", "v(0)", "v(2)", "v(1)", "i(VDD)", "i(R3)", "i(VGS)", "i(J1)"]
     );
-    assert!(close(w(&r, "i(J1)"), 1e-4));
-    assert!(close(w(&r, "i(R3)"), 1e-4));
+    assert!(close(waveform_value(&r, "i(J1)"), 1e-4));
+    assert!(close(waveform_value(&r, "i(R3)"), 1e-4));
     // v(2) = 5 − 1k·1e-4 = 4.9; manual band (solver node corrections).
-    assert!((w(&r, "v(2)") - 4.9).abs() < 1e-7);
+    assert!((waveform_value(&r, "v(2)") - 4.9).abs() < 1e-7);
 }
 
 #[test]
@@ -2972,7 +2975,7 @@ fn t8_jfet_m_scaling() {
         ".model MODJ NJF VTO=-3 BETA=1E-4",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(J1)"), 3e-4));
+    assert!(close(waveform_value(&r, "i(J1)"), 3e-4));
 }
 
 #[test]
@@ -2988,11 +2991,11 @@ fn t8_jfet_leading_value_area() {
         ".model MODJ NJF VTO=-3 BETA=1E-4",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(J1)"), 2e-4));
-    let c = parsed(
+    assert!(close(waveform_value(&r, "i(J1)"), 2e-4));
+    let circuit = parsed(
         ".op\nVDD 2 0 5\nVGS 1 0 -2\nJ1 2 1 0 MODJ 2 area=5\n.model MODJ NJF VTO=-3 BETA=1E-4",
     );
-    assert_eq!(jfet_of(&c, "J1").area, 2.0);
+    assert_eq!(jfet_of(&circuit, "J1").area, 2.0);
 }
 
 #[test]
@@ -3007,7 +3010,7 @@ fn t8_jfet_off() {
         ".model MODJ NJF VTO=-3 BETA=1E-4",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(J1)"), 0.0));
+    assert!(close(waveform_value(&r, "i(J1)"), 0.0));
     let r2 = simulate(&nl(&[
         ".op",
         "VDD 2 0 5",
@@ -3016,7 +3019,7 @@ fn t8_jfet_off() {
         ".model MODJ NJF VTO=-3 BETA=1E-4",
     ]))
     .unwrap();
-    assert!(close(w(&r2, "i(J1)"), 0.0));
+    assert!(close(waveform_value(&r2, "i(J1)"), 0.0));
 }
 
 #[test]
@@ -3037,7 +3040,7 @@ fn t8_jfet_temperature() {
         ".model MODJ NJF VTO=-3 BETA=1E-4 TCV=0.01",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(J1)"), i));
+    assert!(close(waveform_value(&r, "i(J1)"), i));
 }
 
 #[test]
@@ -3046,22 +3049,22 @@ fn t8_jfet_instance_temp_dtemp_resolution() {
     // over the model default; `temp`/`dtemp` are stored independently and
     // the `temp` branch wins at solve time).
     // Instance `temp=` beats the model default.
-    let c = parsed(".model M NJF temp=25\nJ1 2 1 0 M temp=50");
-    assert_eq!(jfet_of(&c, "J1").temp, Some(50.0));
+    let circuit = parsed(".model M NJF temp=25\nJ1 2 1 0 M temp=50");
+    assert_eq!(jfet_of(&circuit, "J1").temp, Some(50.0));
     // Model default alone.
-    let c = parsed(".model M NJF temp=25\nJ1 2 1 0 M");
-    assert_eq!(jfet_of(&c, "J1").temp, Some(25.0));
+    let circuit = parsed(".model M NJF temp=25\nJ1 2 1 0 M");
+    assert_eq!(jfet_of(&circuit, "J1").temp, Some(25.0));
     // Instance `dtemp=` beats the model default.
-    let c = parsed(".model M NJF dtemp=20\nJ1 2 1 0 M dtemp=5");
-    assert_eq!(jfet_of(&c, "J1").dtemp, Some(5.0));
+    let circuit = parsed(".model M NJF dtemp=20\nJ1 2 1 0 M dtemp=5");
+    assert_eq!(jfet_of(&circuit, "J1").dtemp, Some(5.0));
     // `dtemp=` alone: `temp` stays None (solve falls back to CKTtemp + dtemp).
-    let c = parsed(".model M NJF\nJ1 2 1 0 M dtemp=10");
-    let j = jfet_of(&c, "J1");
+    let circuit = parsed(".model M NJF\nJ1 2 1 0 M dtemp=10");
+    let j = jfet_of(&circuit, "J1");
     assert_eq!(j.temp, None);
     assert_eq!(j.dtemp, Some(10.0));
     // Model `temp` + instance `dtemp`: the `temp` branch wins at solve.
-    let c = parsed(".model M NJF temp=25\nJ1 2 1 0 M dtemp=10");
-    let j = jfet_of(&c, "J1");
+    let circuit = parsed(".model M NJF temp=25\nJ1 2 1 0 M dtemp=10");
+    let j = jfet_of(&circuit, "J1");
     assert_eq!(j.temp, Some(25.0));
     assert_eq!(j.dtemp, Some(10.0));
 }
@@ -3079,13 +3082,13 @@ fn t8_jfet_model_rule3_defaults() {
         ".model MODJ NJF VTO=-3 BETA=1E-4 AREA=2",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(J1)"), 2e-4));
+    assert!(close(waveform_value(&r, "i(J1)"), 2e-4));
     // Duplicate: the first occurrence wins (AREA=2, not 5).
-    let c = parsed(".model M NJF AREA=2 AREA=5\nJ1 2 1 0 M");
-    assert_eq!(jfet_of(&c, "J1").area, 2.0);
+    let circuit = parsed(".model M NJF AREA=2 AREA=5\nJ1 2 1 0 M");
+    assert_eq!(jfet_of(&circuit, "J1").area, 2.0);
     // Model `off` default.
-    let c = parsed(".model M NJF off\nJ1 2 1 0 M");
-    assert!(jfet_of(&c, "J1").off);
+    let circuit = parsed(".model M NJF off\nJ1 2 1 0 M");
+    assert!(jfet_of(&circuit, "J1").off);
     // Instance `area=3` overrides the model `AREA=2` → i = 3e-4.
     let r2 = simulate(&nl(&[
         ".op",
@@ -3095,7 +3098,7 @@ fn t8_jfet_model_rule3_defaults() {
         ".model MODJ NJF VTO=-3 BETA=1E-4 AREA=2",
     ]))
     .unwrap();
-    assert!(close(w(&r2, "i(J1)"), 3e-4));
+    assert!(close(waveform_value(&r2, "i(J1)"), 3e-4));
 }
 
 #[test]
@@ -3111,7 +3114,7 @@ fn t8_jfet_model_m_level_discarded() {
         ".model MODJ NJF M=3 LEVEL=1 VTO=-3 BETA=1E-4",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(J1)"), 1e-4));
+    assert!(close(waveform_value(&r, "i(J1)"), 1e-4));
     let r2 = simulate(&nl(&[
         ".op",
         "VDD 2 0 5",
@@ -3120,7 +3123,7 @@ fn t8_jfet_model_m_level_discarded() {
         ".model MODJ NJF LEVEL=0 VTO=-3 BETA=1E-4",
     ]))
     .unwrap();
-    assert!(close(w(&r2, "i(J1)"), 1e-4));
+    assert!(close(waveform_value(&r2, "i(J1)"), 1e-4));
 }
 
 #[test]
@@ -3194,7 +3197,7 @@ fn t8_jfet_m_nonpositive_warning() {
         r.warnings,
         vec!["m must be positive, using 1 instead".to_string()]
     );
-    assert!(close(w(&r, "i(J1)"), 1e-4));
+    assert!(close(waveform_value(&r, "i(J1)"), 1e-4));
 }
 
 #[test]
@@ -3213,7 +3216,7 @@ fn t8_jfet_fc_too_large_warning() {
         r.warnings,
         vec!["'MODJ': Depletion cap. coefficient too large, limited to .95".to_string()]
     );
-    assert!(close(w(&r, "i(J1)"), 1e-4));
+    assert!(close(waveform_value(&r, "i(J1)"), 1e-4));
     // `fc = 0.95` exactly is not "too large".
     let r2 = simulate(&nl(&[
         ".op",
@@ -3247,13 +3250,13 @@ fn t8_jfet_golden_fixture() {
         ".model MODJ NJF LEVEL=1 VTO=-3.5 BETA=4.1E-4 LAMBDA=0.002 RD=200",
     ]))
     .unwrap();
-    assert!(close(w(&r, "v(1)"), -2.0));
-    assert!(close(w(&r, "v(2)"), 25.0));
-    assert!(close(w(&r, "i(j1)"), i));
-    assert!(close(w(&r, "i(VD)"), -i));
+    assert!(close(waveform_value(&r, "v(1)"), -2.0));
+    assert!(close(waveform_value(&r, "v(2)"), 25.0));
+    assert!(close(waveform_value(&r, "i(j1)"), i));
+    assert!(close(waveform_value(&r, "i(VD)"), -i));
     // Gate current: only the reverse-biased gate diode (~1e-11 A, dominated
     // by the gmin conductance); too small to hand-derive to 1e-9.
-    assert!(w(&r, "i(VG)").abs() < 1e-9);
+    assert!(waveform_value(&r, "i(VG)").abs() < 1e-9);
 }
 
 // ── R10: multi-error collection (the 7 rows of "R10 — required test cases") ──
@@ -3449,13 +3452,13 @@ fn t11_op_coupled_inductors_no_effect() {
     let mut deck = t11_base();
     deck.push("K1 L1 L2 0.5");
     let r = simulate(&nl(&deck)).unwrap();
-    assert!(close(w(&r, "v(1)"), 5.0));
-    assert!(close(w(&r, "v(2)"), 0.0));
-    assert!(close(w(&r, "v(3)"), 0.0));
-    assert!(close(w(&r, "i(R1)"), 5e-2));
-    assert!(close(w(&r, "i(L1)"), 5e-2));
-    assert!(close(w(&r, "i(L2)"), 0.0));
-    assert!(close(w(&r, "i(V1)"), -5e-2));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "v(2)"), 0.0));
+    assert!(close(waveform_value(&r, "v(3)"), 0.0));
+    assert!(close(waveform_value(&r, "i(R1)"), 5e-2));
+    assert!(close(waveform_value(&r, "i(L1)"), 5e-2));
+    assert!(close(waveform_value(&r, "i(L2)"), 0.0));
+    assert!(close(waveform_value(&r, "i(V1)"), -5e-2));
     assert!(
         !r.waveforms.iter().any(|x| x.name == "i(K1)"),
         "K devices emit no current waveform"
@@ -3477,8 +3480,8 @@ fn t11_k_boundaries_accepted() {
         "K2 L3 L4 -1",
     ]))
     .unwrap();
-    assert!(close(w(&r, "v(1)"), 5.0));
-    assert!(close(w(&r, "i(R1)"), 5e-2));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "i(R1)"), 5e-2));
 }
 
 #[test]
@@ -3554,7 +3557,7 @@ fn t11_forward_reference() {
         "L2 3 0 1m",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(L1)"), 5e-2));
+    assert!(close(waveform_value(&r, "i(L1)"), 5e-2));
 }
 
 #[test]
@@ -3574,7 +3577,7 @@ fn t11_k_param_substitution() {
     deck.push("K1 L1 L2 kc");
     deck.push("K2 L1 L2 {kc}");
     let r = simulate(&nl(&deck)).unwrap();
-    assert!(close(w(&r, "i(L1)"), 5e-2));
+    assert!(close(waveform_value(&r, "i(L1)"), 5e-2));
 }
 
 #[test]
@@ -3619,12 +3622,12 @@ fn t11_subckt_k_renamed() {
         "x1 1 0 cp",
     ]))
     .unwrap();
-    assert!(close(w(&r, "v(1)"), 5.0));
-    assert!(close(w(&r, "v(x1.m)"), 5.0));
-    assert!(close(w(&r, "v(x1.n)"), 5.0));
-    assert!(close(w(&r, "i(R.x1.R1)"), 5e-3));
-    assert!(close(w(&r, "i(L.x1.L1)"), 5e-3));
-    assert!(close(w(&r, "i(L.x1.L2)"), 0.0));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "v(x1.m)"), 5.0));
+    assert!(close(waveform_value(&r, "v(x1.n)"), 5.0));
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 5e-3));
+    assert!(close(waveform_value(&r, "i(L.x1.L1)"), 5e-3));
+    assert!(close(waveform_value(&r, "i(L.x1.L2)"), 0.0));
     assert!(
         !r.waveforms.iter().any(|x| x.name.starts_with("i(K")),
         "K devices emit no current waveform"
@@ -3647,29 +3650,32 @@ fn t15_deck(l1: &str) -> String {
 fn t15_op_rser_dc_drop() {
     // Row 1: `Rser` shifts the operating point (series drop in the branch).
     let r = simulate(&t15_deck("L1 2 0 10 Rser=5")).unwrap();
-    assert!(close(w(&r, "v(1)"), 5.0));
-    assert!(close(w(&r, "v(2)"), 0.25));
-    assert!(close(w(&r, "i(R1)"), 5e-2));
-    assert!(close(w(&r, "i(L1)"), 5e-2));
-    assert!(close(w(&r, "i(V1)"), -5e-2));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "v(2)"), 0.25));
+    assert!(close(waveform_value(&r, "i(R1)"), 5e-2));
+    assert!(close(waveform_value(&r, "i(L1)"), 5e-2));
+    assert!(close(waveform_value(&r, "i(V1)"), -5e-2));
 }
 
 #[test]
 fn t15_rser_zero_is_noop() {
     // Row 2: `Rser=0` is accepted and changes nothing vs. no `Rser`.
     let r = simulate(&t15_deck("L1 2 0 10 Rser=0")).unwrap();
-    assert!(close(w(&r, "v(2)"), 0.0));
-    assert!(close(w(&r, "i(L1)"), 5.0 / 95.0));
+    assert!(close(waveform_value(&r, "v(2)"), 0.0));
+    assert!(close(waveform_value(&r, "i(L1)"), 5.0 / 95.0));
     let plain = simulate(&t15_deck("L1 2 0 10")).unwrap();
-    assert!(close(w(&r, "i(L1)"), w(&plain, "i(L1)")));
+    assert!(close(
+        waveform_value(&r, "i(L1)"),
+        waveform_value(&plain, "i(L1)")
+    ));
 }
 
 #[test]
 fn t15_rser_case_insensitive() {
     // Row 3: the key is matched case-insensitively ASCII.
-    for tok in ["Rser=5", "rser=5", "RSER=5"] {
-        let r = simulate(&t15_deck(&format!("L1 2 0 10 {tok}"))).unwrap();
-        assert!(close(w(&r, "v(2)"), 0.25), "variant {tok}");
+    for token in ["Rser=5", "rser=5", "RSER=5"] {
+        let r = simulate(&t15_deck(&format!("L1 2 0 10 {token}"))).unwrap();
+        assert!(close(waveform_value(&r, "v(2)"), 0.25), "variant {token}");
     }
 }
 
@@ -3684,8 +3690,8 @@ fn t15_rser_param_substitution() {
         "L1 2 0 10 Rser={Rs}",
     ]);
     let r = simulate(&deck).unwrap();
-    assert!(close(w(&r, "v(2)"), 0.25));
-    assert!(close(w(&r, "i(L1)"), 5e-2));
+    assert!(close(waveform_value(&r, "v(2)"), 0.25));
+    assert!(close(waveform_value(&r, "i(L1)"), 5e-2));
 }
 
 #[test]
@@ -3743,8 +3749,8 @@ fn t15_subckt_rser_renamed() {
         "x1 2 0 cl",
     ]))
     .unwrap();
-    assert!(close(w(&r, "v(2)"), 0.25));
-    assert!(close(w(&r, "i(L.x1.L1)"), 5e-2));
+    assert!(close(waveform_value(&r, "v(2)"), 0.25));
+    assert!(close(waveform_value(&r, "i(L.x1.L1)"), 5e-2));
 }
 
 // ============================================================================
@@ -3773,14 +3779,14 @@ fn t16_op_multi_k_no_effect() {
     let mut deck = t16_base();
     deck.push("K1 L1 L2 L3 0.99");
     let r = simulate(&nl(&deck)).unwrap();
-    assert!(close(w(&r, "v(1)"), 5.0));
-    assert!(close(w(&r, "v(2)"), 0.0));
-    assert!(close(w(&r, "v(3)"), 0.0));
-    assert!(close(w(&r, "v(4)"), 0.0));
-    assert!(close(w(&r, "i(R1)"), 5e-2));
-    assert!(close(w(&r, "i(L1)"), 5e-2));
-    assert!(close(w(&r, "i(L2)"), 0.0));
-    assert!(close(w(&r, "i(V1)"), -5e-2));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "v(2)"), 0.0));
+    assert!(close(waveform_value(&r, "v(3)"), 0.0));
+    assert!(close(waveform_value(&r, "v(4)"), 0.0));
+    assert!(close(waveform_value(&r, "i(R1)"), 5e-2));
+    assert!(close(waveform_value(&r, "i(L1)"), 5e-2));
+    assert!(close(waveform_value(&r, "i(L2)"), 0.0));
+    assert!(close(waveform_value(&r, "i(V1)"), -5e-2));
     assert!(
         !r.waveforms.iter().any(|x| x.name == "i(K1)"),
         "K devices emit no current waveform"
@@ -3805,8 +3811,8 @@ fn t16_multi_k_lumex_shape() {
         "K2 L3 L4 L6 -1",
     ]))
     .unwrap();
-    assert!(close(w(&r, "v(1)"), 5.0));
-    assert!(close(w(&r, "i(R1)"), 5e-2));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "i(R1)"), 5e-2));
 }
 
 #[test]
@@ -3871,7 +3877,7 @@ fn t16_k_param_substitution() {
     deck.extend(t16_base());
     deck.push("K1 L1 L2 L3 {kc}");
     let r = simulate(&nl(&deck)).unwrap();
-    assert!(close(w(&r, "i(L1)"), 5e-2));
+    assert!(close(waveform_value(&r, "i(L1)"), 5e-2));
 }
 
 #[test]
@@ -3892,11 +3898,11 @@ fn t16_subckt_multi_k_renamed() {
         "x1 1 0 cm",
     ]))
     .unwrap();
-    assert!(close(w(&r, "v(1)"), 5.0));
-    assert!(close(w(&r, "i(R.x1.R1)"), 5e-3));
-    assert!(close(w(&r, "i(L.x1.L1)"), 5e-3));
-    assert!(close(w(&r, "i(L.x1.L2)"), 0.0));
-    assert!(close(w(&r, "i(L.x1.L3)"), 0.0));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "i(R.x1.R1)"), 5e-3));
+    assert!(close(waveform_value(&r, "i(L.x1.L1)"), 5e-3));
+    assert!(close(waveform_value(&r, "i(L.x1.L2)"), 0.0));
+    assert!(close(waveform_value(&r, "i(L.x1.L3)"), 0.0));
 }
 
 // ── R17: subcircuit pin currents (the 5 rows of "R17 — required test cases",
@@ -3918,11 +3924,11 @@ fn t17_resistive_divider_exact() {
         "x1 1 0 div",
     ]))
     .unwrap();
-    assert!(close(w(&r, "v(x1.m)"), 4.0));
-    assert!(close(w(&r, "i(R.x1.Rp)"), 1e-3));
-    assert!(close(w(&r, "i(R.x1.Rn)"), 1e-3));
-    assert!(close(w(&r, "i(x1:1)"), 1e-3));
-    assert!(close(w(&r, "i(x1:2)"), -1e-3));
+    assert!(close(waveform_value(&r, "v(x1.m)"), 4.0));
+    assert!(close(waveform_value(&r, "i(R.x1.Rp)"), 1e-3));
+    assert!(close(waveform_value(&r, "i(R.x1.Rn)"), 1e-3));
+    assert!(close(waveform_value(&r, "i(x1:1)"), 1e-3));
+    assert!(close(waveform_value(&r, "i(x1:2)"), -1e-3));
     // The pin currents are appended after all v()/i() waveforms.
     let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
     assert_eq!(
@@ -3979,26 +3985,28 @@ fn t17_pin_kcl_nonlinear() {
     // D1 clamps net 2 near 0.63 V → ≈ 0.44 mA; Q1 active (vbc < 0) →
     // ic ≈ (10 − 0.77)/(1M + 101·1k)·100 ≈ 0.84 mA; JFET saturated
     // (vgst = 1, vds = 4 > 1) → id = beta·vgst² = 1e-4 exactly.
-    let id1 = w(&r, "i(D.x1.D1)");
+    let id1 = waveform_value(&r, "i(D.x1.D1)");
     assert!((id1 - 4.4e-4).abs() <= 1e-4, "i(D.x1.D1)={id1}");
-    let iq = w(&r, "i(Q.x1.Q1)");
+    let iq = waveform_value(&r, "i(Q.x1.Q1)");
     assert!((iq - 8.4e-4).abs() <= 1.5e-4, "i(Q.x1.Q1)={iq}");
-    assert!(close(w(&r, "i(J.x1.J1)"), 1e-4));
+    assert!(close(waveform_value(&r, "i(J.x1.J1)"), 1e-4));
     // Pin-current sum over the 8 pins of x1: zero to LU precision — every
     // internal device (D1, Q1 incl. its grounded substrate, J1) has all
     // its terminals on pin nets, and the terminal currents sum to zero
     // per device.
-    let sum: f64 = (1..=8).map(|p| w(&r, &format!("i(x1:{p})"))).sum();
+    let sum: f64 = (1..=8)
+        .map(|p| waveform_value(&r, &format!("i(x1:{p})")))
+        .sum();
     assert!(sum.abs() <= 1e-9, "pin sum={sum}");
     // Re-stamp check: the only internal device at pin 1's net is D1, so
     // the pin current is the re-stamped diode terminal current itself —
     // the reported i(D.x1.D1) = cd, within the last iteration's
     // convergence jitter (docs R17 table).
-    let pin1 = w(&r, "i(x1:1)");
+    let pin1 = waveform_value(&r, "i(x1:1)");
     assert!((pin1 - id1).abs() <= 1e-5, "pin1={pin1} id1={id1}");
     // Pin 8's net carries no internal-device terminal (only the external
     // R2, D2): the sum is empty, so the pin current is 0.
-    assert!(w(&r, "i(x1:8)").abs() <= 1e-9);
+    assert!(waveform_value(&r, "i(x1:8)").abs() <= 1e-9);
 }
 
 #[test]
@@ -4022,10 +4030,10 @@ fn t17_nested_chain() {
         "x9 1 0 out",
     ]))
     .unwrap();
-    assert!(close(w(&r, "i(x9:1)"), 2.5e-3));
-    assert!(close(w(&r, "i(x9:2)"), -2.5e-3));
-    assert!(close(w(&r, "i(x9.x1:1)"), 2.5e-3));
-    assert!(close(w(&r, "i(x9.x1:2)"), -2.5e-3));
+    assert!(close(waveform_value(&r, "i(x9:1)"), 2.5e-3));
+    assert!(close(waveform_value(&r, "i(x9:2)"), -2.5e-3));
+    assert!(close(waveform_value(&r, "i(x9.x1:1)"), 2.5e-3));
+    assert!(close(waveform_value(&r, "i(x9.x1:2)"), -2.5e-3));
     let names: Vec<&str> = r.waveforms.iter().map(|x| x.name.as_str()).collect();
     // Parents before children — `x9`, then the inner `x9.x1`.
     assert_eq!(
@@ -4063,11 +4071,11 @@ fn t17_dangling_pin_zero() {
         "x1 2 3 4 d",
     ]))
     .unwrap();
-    assert!(close(w(&r, "v(2)"), 10.0 / 3.0));
-    assert!(close(w(&r, "v(4)"), 5.0 / 3.0));
-    assert!(close(w(&r, "i(x1:1)"), 5.0 / 3e3));
-    assert!(close(w(&r, "i(x1:2)"), 0.0));
-    assert!(close(w(&r, "i(x1:3)"), -5.0 / 3e3));
+    assert!(close(waveform_value(&r, "v(2)"), 10.0 / 3.0));
+    assert!(close(waveform_value(&r, "v(4)"), 5.0 / 3.0));
+    assert!(close(waveform_value(&r, "i(x1:1)"), 5.0 / 3e3));
+    assert!(close(waveform_value(&r, "i(x1:2)"), 0.0));
+    assert!(close(waveform_value(&r, "i(x1:3)"), -5.0 / 3e3));
 }
 
 #[test]
@@ -4116,20 +4124,20 @@ fn t17_existing_waveforms_unchanged() {
         ]
     );
     // Pre-existing waveforms: hand-computed, unchanged.
-    assert!(close(w(&r, "v(1)"), 5.0));
-    assert!(close(w(&r, "v(5)"), 10.0));
-    assert!(close(w(&r, "v(x1.m)"), 4.0));
-    assert!(close(w(&r, "v(x2.m)"), 8.0));
-    assert!(close(w(&r, "i(V1)"), -1e-3));
-    assert!(close(w(&r, "i(V2)"), -2e-3));
-    assert!(close(w(&r, "i(Rg)"), 0.0));
-    assert!(close(w(&r, "i(R.x1.Rp)"), 1e-3));
-    assert!(close(w(&r, "i(R.x1.Rn)"), 1e-3));
-    assert!(close(w(&r, "i(R.x2.Rp)"), 2e-3));
-    assert!(close(w(&r, "i(R.x2.Rn)"), 2e-3));
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
+    assert!(close(waveform_value(&r, "v(5)"), 10.0));
+    assert!(close(waveform_value(&r, "v(x1.m)"), 4.0));
+    assert!(close(waveform_value(&r, "v(x2.m)"), 8.0));
+    assert!(close(waveform_value(&r, "i(V1)"), -1e-3));
+    assert!(close(waveform_value(&r, "i(V2)"), -2e-3));
+    assert!(close(waveform_value(&r, "i(Rg)"), 0.0));
+    assert!(close(waveform_value(&r, "i(R.x1.Rp)"), 1e-3));
+    assert!(close(waveform_value(&r, "i(R.x1.Rn)"), 1e-3));
+    assert!(close(waveform_value(&r, "i(R.x2.Rp)"), 2e-3));
+    assert!(close(waveform_value(&r, "i(R.x2.Rn)"), 2e-3));
     // Appended pin currents, each instance summing to zero.
-    assert!(close(w(&r, "i(x1:1)"), 1e-3));
-    assert!(close(w(&r, "i(x1:2)"), -1e-3));
-    assert!(close(w(&r, "i(x2:1)"), 2e-3));
-    assert!(close(w(&r, "i(x2:2)"), -2e-3));
+    assert!(close(waveform_value(&r, "i(x1:1)"), 1e-3));
+    assert!(close(waveform_value(&r, "i(x1:2)"), -1e-3));
+    assert!(close(waveform_value(&r, "i(x2:1)"), 2e-3));
+    assert!(close(waveform_value(&r, "i(x2:2)"), -2e-3));
 }

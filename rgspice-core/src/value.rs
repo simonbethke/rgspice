@@ -64,11 +64,11 @@ fn multi_suffix(chars: &[char], s: usize) -> Option<(f64, usize)> {
 /// redundant unit spelling — after a single-character suffix (`10PF` = 10p)
 /// and on values without any suffix (`320V` = 320, R13) — S1 "Numeric
 /// values". Anything else is an error.
-pub fn parse_value(tok: &str, line: u32) -> Result<f64> {
-    let bad = || Error::at(format!("invalid value '{tok}'"), line);
-    let chars: Vec<char> = tok.chars().collect();
+pub fn parse_value(token: &str, line: u32) -> Result<f64> {
+    let bad = || Error::at(format!("invalid value '{token}'"), line);
+    let chars: Vec<char> = token.chars().collect();
     let Some(s) = chars.iter().position(|c| suffix_factor(*c).is_some()) else {
-        return match parse_real(tok) {
+        return match parse_real(token) {
             Some(v) => Ok(v),
             // R13 (scope (b), decided 2026-12-06): strip a trailing
             // ASCII-letter run and parse the prefix (`320V` = 320; C
@@ -78,10 +78,10 @@ pub fn parse_value(tok: &str, line: u32) -> Result<f64> {
             // (C-faithful, empty exponent) and `1a` = 1 (LTspice-faithful;
             // C reads `a` = 1e-18 — open decision, `open-tasks.md` R14).
             None => {
-                let end = tok
+                let end = token
                     .trim_end_matches(|c: char| c.is_ascii_alphabetic())
                     .len();
-                parse_real(&tok[..end]).ok_or_else(bad)
+                parse_real(&token[..end]).ok_or_else(bad)
             }
         };
     };
@@ -146,8 +146,8 @@ pub fn parse_value(tok: &str, line: u32) -> Result<f64> {
 /// True when the token is a bare parameter name: starts with an ASCII
 /// letter, then `[A-Za-z0-9_]` — the `.param` substitution trigger (T1a,
 /// docs "T1a — .param").
-pub fn is_param_name(tok: &str) -> bool {
-    let mut chars = tok.chars();
+pub fn is_param_name(token: &str) -> bool {
+    let mut chars = token.chars();
     let Some(first) = chars.next() else {
         return false;
     };
@@ -157,13 +157,13 @@ pub fn is_param_name(tok: &str) -> bool {
 /// The parameter name of a `{name}` brace token (R3), or `None` when the
 /// token is not a closed brace token. An unterminated `{` (no `}`) is its
 /// own error; trailing content after `}` makes it a plain (invalid) token.
-pub fn brace_param(tok: &str, line: u32) -> Result<Option<&str>> {
-    let Some(rest) = tok.strip_prefix('{') else {
+pub fn brace_param(token: &str, line: u32) -> Result<Option<&str>> {
+    let Some(rest) = token.strip_prefix('{') else {
         return Ok(None);
     };
     match rest.find('}') {
         None => Err(Error::at(
-            format!("unterminated '{{' in value '{tok}'"),
+            format!("unterminated '{{' in value '{token}'"),
             line,
         )),
         // `{}`: empty content — the lookup downstream fails with the
@@ -178,27 +178,27 @@ pub fn brace_param(tok: &str, line: u32) -> Result<Option<&str>> {
 /// (R3) or a bare defined parameter name (T1a) is replaced by its value;
 /// otherwise the token is parsed as an S1 value (an undefined parameter
 /// name fails with the plain `invalid value '<tok>'` error).
-pub fn value_with_params(tok: &str, params: &HashMap<String, f64>, line: u32) -> Result<f64> {
-    if let Some(name) = brace_param(tok, line)? {
+pub fn value_with_params(token: &str, params: &HashMap<String, f64>, line: u32) -> Result<f64> {
+    if let Some(name) = brace_param(token, line)? {
         if let Some(v) = params.get(name) {
             return Ok(*v);
         }
-        return Err(Error::at(format!("invalid value '{tok}'"), line));
+        return Err(Error::at(format!("invalid value '{token}'"), line));
     }
-    if is_param_name(tok) {
-        if let Some(v) = params.get(tok) {
+    if is_param_name(token) {
+        if let Some(v) = params.get(token) {
             return Ok(*v);
         }
     }
-    parse_value(tok, line)
+    parse_value(token, line)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn p(tok: &str) -> Result<f64> {
-        parse_value(tok, 1)
+    fn p(token: &str) -> Result<f64> {
+        parse_value(token, 1)
     }
 
     fn close(a: f64, b: f64) -> bool {
@@ -309,8 +309,8 @@ mod tests {
         // = 1e6. A digit tail (`1mE5`) is not ignored.
         assert!(close(p("1Me").unwrap(), 1e6));
         assert!(close(p("1Mi").unwrap(), 1e6));
-        for tok in ["1Meg5", "1mE5", "1Milx"] {
-            assert!(p(tok).is_err(), "expected rejection of '{tok}'");
+        for token in ["1Meg5", "1mE5", "1Milx"] {
+            assert!(p(token).is_err(), "expected rejection of '{token}'");
         }
     }
 
@@ -321,10 +321,10 @@ mod tests {
         // suffix must parse as a real. `320V4`: digit tail on a
         // no-suffix value stays invalid (R13 restricts the ignored tail to
         // letters); `1e`/`1a` moved to valid — see `letter_tail_no_suffix`.
-        for tok in [
+        for token in [
             "", "k5", "5k.", "1k5m", "1x5", "1e999", "1..5", "1kk5", "xk", "1k*2", "320V4",
         ] {
-            assert!(p(tok).is_err(), "expected rejection of '{tok}'");
+            assert!(p(token).is_err(), "expected rejection of '{token}'");
         }
     }
 
@@ -342,14 +342,14 @@ mod tests {
 
     #[test]
     fn value_substitutes_defined_params() {
-        let mut pm = HashMap::new();
-        pm.insert("Rv".to_string(), 1e3);
-        assert!(close(value_with_params("Rv", &pm, 1).unwrap(), 1e3));
+        let mut params = HashMap::new();
+        params.insert("Rv".to_string(), 1e3);
+        assert!(close(value_with_params("Rv", &params, 1).unwrap(), 1e3));
         // Undefined name: the plain invalid-value error.
-        let e = value_with_params("Rw", &pm, 4).unwrap_err();
+        let e = value_with_params("Rw", &params, 4).unwrap_err();
         assert_eq!(e.message, "invalid value 'Rw'");
         assert_eq!(e.line, Some(4));
         // Numeric tokens are parsed, not substituted.
-        assert!(close(value_with_params("4.7k", &pm, 1).unwrap(), 4.7e3));
+        assert!(close(value_with_params("4.7k", &params, 1).unwrap(), 4.7e3));
     }
 }

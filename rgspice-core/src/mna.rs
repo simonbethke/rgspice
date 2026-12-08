@@ -180,9 +180,9 @@ pub fn assemble(c: &Circuit) -> System {
             // R3: an E-expression source carries the structural stamps of
             // the branch row `v(pos) − v(neg) = VALUE` (as the T1a `E`);
             // the VALUE itself and the Jacobian are stamped per iteration
-            // by the nonlinear solver (`nlin.rs`, mirroring the C
+            // by the nonlinear solver (`nonlinear.rs`, mirroring the C
             // E-source load). The `b[j]` entry stays 0 here.
-            Device::Expr(e) if e.is_v => {
+            Device::Expression(e) if e.is_v => {
                 // Invariant: assigned in phase 1 (has_branch).
                 let Some(j) = branch_x[ei] else {
                     continue;
@@ -204,7 +204,7 @@ pub fn assemble(c: &Circuit) -> System {
             | Device::Bjt(_)
             | Device::Jfet(_)
             | Device::Switch(_)
-            | Device::Expr(_)
+            | Device::Expression(_)
             | Device::Mutual(_) => {}
         }
     }

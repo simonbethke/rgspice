@@ -127,18 +127,18 @@ pub fn apply_opts(
     line: u32,
     params: &HashMap<String, f64>,
 ) -> Result<()> {
-    for tok in tokens {
-        let Some(eq) = tok.find('=') else {
+    for token in tokens {
+        let Some(eq) = token.find('=') else {
             return Err(Error::at(
-                format!("invalid .options entry '{tok}' (expected 'key=value')"),
+                format!("invalid .options entry '{token}' (expected 'key=value')"),
                 line,
             ));
         };
-        let key = &tok[..eq];
-        let raw = &tok[eq + 1..];
+        let key = &token[..eq];
+        let raw = &token[eq + 1..];
         if key.is_empty() || raw.is_empty() {
             return Err(Error::at(
-                format!("invalid .options entry '{tok}' (expected 'key=value')"),
+                format!("invalid .options entry '{token}' (expected 'key=value')"),
                 line,
             ));
         }

@@ -99,12 +99,12 @@ compat-mode is NaN for `x < 0`); `IF`/`PWR`/`PWRS` are native, not
 injected compat `.func`s.
 
 **Implementation:** `{param}` substitution in `value.rs`
-(`brace_param`/`value_with_params`, used by `Pm::value` at value
-positions); expression language in `expr.rs` (tokenizer, C-verified
+(`brace_param`/`value_with_params`, used by `ParamContext::value` at value
+positions); expression language in `expression.rs` (tokenizer, C-verified
 grammar, eval, analytic derivatives); `VALUE={expr}` E/G recognized in
-`parser.rs` (`device_expr`), parameters folded per instance
-(`fold_expr_params`, valueless formal → has-no-value error at the `X`
-line); `.op` MNA in `nlin.rs` (`load_exprs`): E = branch-current
+`parser.rs` (`device_expression`), parameters folded per instance
+(`fold_expression_params`, valueless formal → has-no-value error at the `X`
+line); `.op` MNA in `nonlinear.rs` (`load_expressions`): E = branch-current
 unknown + linearized branch row, G adds no unknown (RHS
 `b[n+] −= i0`, `b[n−] += i0`), re-evaluated each NI iteration. Tests:
 `t3_brace_*`, `t3_expr_*` (required cases 1–7 of
@@ -240,14 +240,14 @@ evaluate any of this.
   default string; `expand_x` formal resolution (`parser.rs:2219–2243`) uses
   `value_with_params(raw, self.params, line)` — global scope only (instance
   overrides invisible to defaults), no dependency resolution between formals.
-- `expr.rs` already has the full expression parser (`parse`, line 554;
-  `**` → `Pow`/`PTpower`, lines 589–605) and `fold_expr_params`
+- `expression.rs` already has the full expression parser (`parse`, line 554;
+  `**` → `Pow`/`PTpower`, lines 589–605) and `fold_expression_params`
   (`parser.rs:1772`) folds param refs — but `.param` values never reach them.
 
 **Proposed scope:**
 1. Shared helper `param_value(raw, scope, line)`: try `value_with_params`
    first (plain values incl. unit suffixes stay backward compatible), on
-   failure fall back to `expr::parse` + `fold_expr_params` + `expr::eval`
+   failure fall back to `expression::parse` + `fold_expression_params` + `expression::eval`
    with a voltage closure that always errors (no `V(...)` in `.param`
    context).
 2. Top-level `.param` table: iterative dependency resolution until stable
@@ -354,7 +354,7 @@ line fails with `unrecognized device '<name>'` and `.model X NJF(...)` with
 line 71).
 
 **Evidence — current rgspice state:**
-- `rgspice-core/src/parser.rs:1117-1128` — `DevPrefix` table (`r c l v i d q
+- `rgspice-core/src/parser.rs:1117-1128` — `DevicePrefix` table (`r c l v i d q
   s h e g f`), no `j`; unknown prefix → `unrecognized device '<name>'`
   (`parser.rs:1206-1208`).
 - `parser.rs:1769` — `.model` type dispatch accepts only `d`/`npn`/`pnp`/`sw`.
@@ -427,7 +427,7 @@ line 71).
    new `ModelDef::Jfet`; level dispatch: absent/0/1 → JFET model; `2` →
    `jfet model level 2 not supported` (JFET2 deferred, message pattern of
    the S2 BJT/VBIC rows); other → `jfet model level <n> not supported`.
-3. `J` prefix in `DevPrefix`; `Jn n_d n_g n_s <model> [params…]` — three
+3. `J` prefix in `DevicePrefix`; `Jn n_d n_g n_s <model> [params…]` — three
    nodes required (no substrate), model token required and must be a
    declared NJF/PJF model; wrong type or undeclared → the existing S2
    message pattern (`unknown model '<tok>'`) rather than C's `incorrect
@@ -495,7 +495,7 @@ S2 test-table row 7.
 
 **Motivation:** found during R8 verification (not introduced by R8). In
 rgspice a diode with `off` in a `.op` circuit can never converge: FLOAT
-must reach `noncon == 0` (`nlin.rs:1516-1523`), but the diode off path
+must reach `noncon == 0` (`nonlinear.rs:1516-1523`), but the diode off path
 forces `vd = 0` without calling `dev_pnjlim`, so `check` stays at its
 initial 1 and the noncon guard fires in every FLOAT pass. C diverges:
 there `off` only affects the Jct/Fix initialization; FLOAT+off computes
@@ -503,7 +503,7 @@ there `off` only affects the Jct/Fix initialization; FLOAT+off computes
 `Check_dio = 0`. The bug is latent because no existing test puts an off
 diode in a `.op` circuit (full suite green).
 
-**Evidence — current rgspice state (`rgspice-core/src/nlin.rs`):**
+**Evidence — current rgspice state (`rgspice-core/src/nonlinear.rs`):**
 - `load_diode` (:1827-1908): `check` starts at 1 (:1836). Jct+off →
   `vd = 0.0` (:1838-1844); the `_` branch (Fix and Float) also forces
   `vd = 0.0` for off (:1845-1848) and **never calls `dev_pnjlim`**, so
@@ -654,7 +654,7 @@ but simulate without the coupling. LTspice accepts `K` lines (the companion's
 generator emits them verbatim from `.asc` schematics).
 
 **Scope:**
-- Parser: `classify` recognizes `K`; `dot_stmt` parses `K<name> <node+> <node-> <node+> <node-> <k>` (two coupled inductor names + coupling coefficient), per `netlist-subset.md` conventions.
+- Parser: `classify` recognizes `K`; `dot_statement` parses `K<name> <node+> <node-> <node+> <node-> <k>` (two coupled inductor names + coupling coefficient), per `netlist-subset.md` conventions.
 - MNA: stamp the coupled-inductor 2×2 relation `v1 = L1·di1/dt + M·di2/dt`, `v2 = M·di1/dt + L2·di2/dt` with `M = k·√(L1·L2)` (sign convention follows the `K` line node order); consistent with the existing `L`/`L`-through handling and the `.op` DC operating point (in DC the coupled inductors behave as shorts, coupling only matters for transient).
 - Spec: document `K` support in `netlist-subset.md` (syntax, accepted `k` range — LTspice allows `0 < k < 1` (also `k = 0`?); divergence from the C reference to be asked before implementing, per `AGENTS.md`).
 
@@ -666,7 +666,7 @@ token count. Failing test first, per repo convention.
 
 **Status:** done (2026-12-06) — both sites fixed with a char-boundary-safe
 helper `starts_with_prefix_ignore_ascii_case` (compares over `chars()`);
-ASCII behavior unchanged. Tests `multiplier_token` / `value_expr_token`
+ASCII behavior unchanged. Tests `multiplier_token` / `value_expression_token`
 extended with non-ASCII cases (failing test first). Note: the "related
 observation" below (trailing unit suffix) was already resolved separately
 on 2026-12-05 (letters after a single-character SI suffix are ignored,
@@ -897,7 +897,7 @@ no native feature (grep-verified) → LTspice-compatible extension, rgspice
 defines the semantics. Contract written in `netlist-subset.md` § "R17"
 and `spec.md` § "Output"/"Sign conventions" **before** code (docs-first).
 Implementation plan: `Circuit.instances` (refdes + pin→external-net map,
-recorded in `expand_x`), `NlinSolution` terminal-current fields (re-stamp
+recorded in `expand_x`), `NonlinearSolution` terminal-current fields (re-stamp
 for `D`/`Q`/`J` with `rs≠0`), pin-current waveforms appended in `op.rs`.
 Hierarchical (unexpanded) subckts are out of scope — only flattened `X`
 instances report pin currents.
@@ -927,8 +927,10 @@ existing waveform output unchanged.
 
 ## R18 — `.op` solver performance on tube circuits (dense LU + iteration count)
 
-**Status:** in progress (2026-12-07: profiling + per-iteration
-optimizations; dense solver and C-faithful convergence unchanged)
+**Status:** done (2026-12-08: real-Lumex re-measure confirms the dense
+solver meets the target; see "Real-netlist re-measure" below. Dense
+solver and C-faithful convergence unchanged; KLU stays a future option
+gated on `.tran`.)
 
 **Decisions (2026-12-07, user-approved scope "Profilen + Flachmatrix"):**
 
@@ -941,7 +943,7 @@ optimizations; dense solver and C-faithful convergence unchanged)
 - Jacobian cache (profiling-driven, flag for review): `differentiate`
   is structural and iteration-independent, so the derivative ASTs for
   the nodes an expression references are precomputed once in
-  `NlinCircuit::new` (`ExprState::jacs`) instead of per Newton
+  `NonlinearCircuit::new` (`ExpressionState::jacs`) instead of per Newton
   iteration. Bit-identity argument: unreferenced nodes yield a ±0.0
   Jacobian entry; matrix entries start at +0.0 and only ever receive
   `+=`/`-=` of finite values, and `x ± 0.0`/`x + (-0.0)` are no-ops, so
@@ -949,12 +951,12 @@ optimizations; dense solver and C-faithful convergence unchanged)
   list is kept in `node_names` order so `jsum` accumulates identically.
 - Flat matrix (milestone 2): row-major `Dense` (`Vec<f64>`, field `n`)
   in `lu.rs` replaces `Vec<Vec<f64>>` in `solve`/`factor`/`refactor`/
-  `solve_u`/`eliminate_step`, `mna::System.a`, and the `nlin` matrix
+  `solve_factorized`/`eliminate_step`, `mna::System.a`, and the `nonlinear` matrix
   fields; arithmetic order stays identical (bit-identity).
 
 **Findings (2026-12-07, synthetic 48-tube MaxTubes-style circuit,
 `n = 336`, 4 linear solves, release build):** baseline profiling showed
-`load_exprs` dominated: 92 % expression eval/differentiation, 8 % LU
+`load_expressions` dominated: 92 % expression eval/differentiation, 8 % LU
 factor, ~0 % device stamps. After the Jacobian cache: wall min 182.5 ms
 → 17.5 ms; the flat-matrix step kept 17.4 ms (LU is compute-bound at
 this size) with one allocation instead of n row vectors and no pivot-row
@@ -1005,11 +1007,20 @@ change):**
    fixture — not re-run since the optimizations) and (b) the future
    `.tran` goal (solve per time step, larger circuits).
 
-**Recommendation:** keep dense for now; first re-measure the real Lumex
-netlist (companion side, no rgspice change). If that or `.tran` shows
-the target unreachable, adopt KLU + fill-reducing ordering (C-faithful)
-rather than a hand-rolled band-limited LU. Reordering-then-dense is
-pointless with full pivoting (finding 1).
+**Real-netlist re-measure (2026-12-08, `lumex-bench.net` 59.5 KB from
+the webspice generator, release, `RGSPICE_BENCH_NETLIST`):** wall min
+**44.9 ms** (med 49.6, max 55.7), 381 waveforms, matrix `n = 123`, 144
+linear solves; breakdown load 5 % / expr 45 % / factor 51 % — no longer
+LU-dominated at this size (contrast the 93–99 % factor share at
+n ≥ 336). That is ~97× faster than the 4.34 s pre-optimization baseline
+and ~20× under the "< 1 s" target.
+
+**Recommendation (resolved):** keep dense — the re-measure shows the
+target reachable without KLU (44.9 ms ≪ 1 s at n = 123). KLU +
+fill-reducing ordering remains the adopted path **if** `.tran` or
+larger circuits show the cubic wall (n ≳ 900, see the scaling table)
+become the binding constraint; reordering-then-dense stays pointless
+with full pivoting (finding 1).
 
 **Bench harness:** `rgspice-core/src/bench.rs` — ignored tests run via
 `cargo test -p rgspice-core --release -- --ignored --nocapture bench_`.
@@ -1052,14 +1063,14 @@ ladder passes.
 - `rgspice-core/src/lu.rs:1` — **dense** LU (`Vec<Vec<f64>>`) with full
   max-in-column pivoting: O(n³) per factorization. Lumex has ~100+ nodes
   (including subckt-internal ones), so every `factorize_and_solve`
-  (`nlin.rs:1447`) pays a full dense solve. SPICE-class circuits are
+  (`nonlinear.rs:1447`) pays a full dense solve. SPICE-class circuits are
   sparse; LTspice/ngspice use sparse solvers (KLU) with reordering.
-- `nlin.rs:1490` `niiter` (up to `itl1`, default 100 per
-  `options.rs:70`), `nlin.rs:1538` `dynamic_gmin` (factor retries with
-  `factor^0.25` decay), `nlin.rs:1795` `ladders` (gmin then source
+- `nonlinear.rs:1490` `niiter` (up to `itl1`, default 100 per
+  `options.rs:70`), `nonlinear.rs:1538` `dynamic_gmin` (factor retries with
+  `factor^0.25` decay), `nonlinear.rs:1795` `ladders` (gmin then source
   ladders; the `itl1=5` run shows retries compound).
 - Behavioral `VALUE={expr}` sources (R3: `LOG`/`EXP`/`PWR` per tube) are
-  re-evaluated each iteration (`nlin.rs` `load_exprs`), adding cost per
+  re-evaluated each iteration (`nonlinear.rs` `load_expressions`), adding cost per
   iteration on top of the linear algebra.
 
 **Proposed scope (investigation first, no behavior change mandated):**
@@ -1078,12 +1089,11 @@ ladder passes.
 4. Target: `.op` of the Lumex-class circuit well under 1 s native, so a
    `.tran` with hundreds of time steps stays interactive.
 
-**Open questions (updated 2026-12-08):** convergence defaults stay
-C-faithful (user decision — faster per-iteration cost only). Whether a
-KLU-class sparse solver is in scope remains open — see the
-"Reordering/sparse investigation" findings above (reordering alone does
-not help full-pivoting dense LU; recommendation: re-measure the real
-Lumex netlist first, then KLU if needed).
+**Open questions (resolved 2026-12-08):** convergence defaults stay
+C-faithful (user decision — faster per-iteration cost only). The
+KLU-class sparse solver is out of scope for now: the real-Lumex
+re-measure (44.9 ms, target ≪ 1 s) removes the trigger; it becomes the
+next lever only if `.tran`/larger circuits hit the cubic wall.
 
 **Tests:** benchmark harness implemented (see "Bench harness" above):
 wall-clock regression assertion `bench_regression_synth` (generous
@@ -1116,5 +1126,8 @@ tests (the bench prints, it does not assert values).
     fidelity for the webspice operating-point report; independent,
     no gate on R3/R6).~~ — done 2026-12-08 (open question on shared
     pin nets: see the R17 entry).
-12. R18 (`.op` solver performance — profile first; gate for the future
-    `.tran` goal in the companion project).
+12. ~~R18 (`.op` solver performance — profile first; gate for the future
+    `.tran` goal in the companion project).~~ — done 2026-12-08
+    (Jacobian cache + flat matrix + bench harness; real-Lumex
+    re-measure 44.9 ms, target met; KLU deferred to a `.tran`-gated
+    decision — see the R18 entry).

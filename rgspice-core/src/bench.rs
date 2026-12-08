@@ -21,15 +21,15 @@
 //!
 //! Optional environment: `RGSPICE_BENCH_RUNS` (default 5) — repeated
 //! `simulate` runs per report; the min/median/max wall times are printed.
-//! The breakdown counters come from one additional `nlin::solve` run.
+//! The breakdown counters come from one additional `nonlinear::solve` run.
 
 use std::time::Instant;
 
-use crate::nlin;
+use crate::nonlinear;
 use crate::parser;
 
 /// Parse the netlist and run the full `.op` pipeline `runs` times, then run
-/// `nlin::solve` once more for the load/expr/factor split, and print the
+/// `nonlinear::solve` once more for the load/expr/factor split, and print the
 /// report. Panics on a parse/solve error (the fixtures are valid).
 fn report(label: &str, input: &str, runs: usize) {
     // Parse-only time (the R18 evidence expects parse to be negligible).
@@ -64,11 +64,11 @@ fn report(label: &str, input: &str, runs: usize) {
                 | crate::netlist::Device::Bjt(_)
                 | crate::netlist::Device::Jfet(_)
                 | crate::netlist::Device::Switch(_)
-                | crate::netlist::Device::Expr(_)
+                | crate::netlist::Device::Expression(_)
         )
     });
     let breakdown = if nonlinear {
-        let sol = nlin::solve(&circuit).unwrap();
+        let sol = nonlinear::solve(&circuit).unwrap();
         let b = sol.bench;
         Some((b, sol.x.len()))
     } else {
@@ -85,7 +85,7 @@ fn report(label: &str, input: &str, runs: usize) {
         wall_max as f64 / 1e6
     );
     if let Some((b, n)) = breakdown {
-        let total = (b.load_ns + b.expr_ns + b.factor_ns).max(1);
+        let total = (b.load_ns + b.expression_ns + b.factor_ns).max(1);
         let pct = |ns: u128| ns as f64 * 100.0 / total as f64;
         println!("  matrix n: {n}, linear solves: {}", b.solves);
         println!(
@@ -95,11 +95,11 @@ fn report(label: &str, input: &str, runs: usize) {
         );
         println!(
             "  expr:   {:.1} ms ({:.0}%)  (VALUE={{expr}} eval + differentiate)",
-            b.expr_ns as f64 / 1e6,
-            pct(b.expr_ns)
+            b.expression_ns as f64 / 1e6,
+            pct(b.expression_ns)
         );
         println!(
-            "  factor: {:.1} ms ({:.0}%)  (LU factor/refactor + solve_u)",
+            "  factor: {:.1} ms ({:.0}%)  (LU factor/refactor + solve_factorized)",
             b.factor_ns as f64 / 1e6,
             pct(b.factor_ns)
         );

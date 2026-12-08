@@ -3,7 +3,7 @@
 //! - `solve` (stage S1): full (max-in-column) pivoting; a pivot smaller
 //!   than `pivtol` (the "Minimum acceptable pivot", `cktsopt.c:279`) is
 //!   rejected.
-//! - `factor`/`refactor`/`solve_u` (stage S2.2 nonlinear path): the
+//! - `factor`/`refactor`/`solve_factorized` (stage S2.2 nonlinear path): the
 //!   exact-zero KLU zero-pivot rule (`klu_kernel.c:499`) — a step is
 //!   singular iff its pivot is **exactly** 0.0. See
 //!   `docs/netlist-subset.md`, sections "S1 — solving" and "S2 — solver".
@@ -162,7 +162,7 @@ pub struct Factor {
 /// One elimination step of column `k` (rows `k+1..n`), shared by `solve`,
 /// `factor` and `refactor`. Stores the multipliers in the subdiagonal; the
 /// upper triangle (with the diagonal) is the `U` factor consumed by
-/// `solve_u`.
+/// `solve_factorized`.
 fn eliminate_step(a: &mut Dense, b: &mut [f64], k: usize) {
     let n = a.n;
     let diag = a.get(k, k);
@@ -245,7 +245,7 @@ pub fn refactor(a: &mut Dense, b: &mut [f64], f: &Factor) -> Result<()> {
 /// Back substitution on an in-place L/U factor: `a` (upper triangle plus
 /// diagonal) and the transformed `b`. A non-finite entry in the solution
 /// marks a numerically broken factorization and is reported as singular.
-pub fn solve_u(a: &Dense, b: &[f64]) -> Result<Vec<f64>> {
+pub fn solve_factorized(a: &Dense, b: &[f64]) -> Result<Vec<f64>> {
     let n = a.n;
     let mut x = vec![0.0f64; n];
     for i in (0..n).rev() {
@@ -301,7 +301,7 @@ mod tests {
     }
 
     #[test]
-    fn factor_then_solve_u_matches_direct() {
+    fn factor_then_solve_factorized_matches_direct() {
         let a0 = vec![
             vec![4.0, 1.0, 2.0],
             vec![3.0, 3.0, 3.0],
@@ -313,7 +313,7 @@ mod tests {
         let mut a = Dense::from_rows(&a0);
         let mut b = b0.clone();
         let f = factor(&mut a, &mut b).unwrap();
-        let x = solve_u(&a, &b).unwrap();
+        let x = solve_factorized(&a, &b).unwrap();
         for (k, e) in x.iter().zip(&expected) {
             assert!((k - e).abs() <= 1e-12 * (1.0 + e.abs()));
         }
@@ -370,7 +370,7 @@ mod tests {
         let mut a = Dense::from_rows(&a1);
         let mut b = b1.clone();
         refactor(&mut a, &mut b, &f).unwrap();
-        let x = solve_u(&a, &b).unwrap();
+        let x = solve_factorized(&a, &b).unwrap();
         for (k, e) in x.iter().zip(&expected) {
             assert!((k - e).abs() <= 1e-12 * (1.0 + e.abs().abs()));
         }
@@ -412,7 +412,7 @@ mod tests {
         let mut a3 = Dense::from_rows(&a3);
         let mut b3 = b3;
         refactor(&mut a3, &mut b3, &f).unwrap();
-        let x = solve_u(&a3, &b3).unwrap();
+        let x = solve_factorized(&a3, &b3).unwrap();
         for (k, e2) in x.iter().zip(&expected) {
             assert!((k - e2).abs() <= 1e-12 * (1.0 + e2.abs().abs()));
         }
