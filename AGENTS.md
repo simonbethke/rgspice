@@ -75,6 +75,8 @@ single source of truth for the current state.
 5. If a command fails, fix the cause. Never weaken tests or lints.
 6. If tools disagree about what exists (read vs. glob vs. shell), verify with
    the shell (`Get-ChildItem`) before concluding a file is missing.
+7. No parallel subagents. At most one subagent at a time, used only when it
+   helps to keep the main context clean; otherwise do the work directly.
 
 ## Todo list
 The todo list shown in the UI (`todowrite`) shows the milestones of the current request.
@@ -98,10 +100,20 @@ It is a display only; it never replaces the docs or the code state.
 - Never rewrite a whole file to change a few lines. This applies to code and
   to the docs.
 
+## Language
+- All repository content is English: code, comments, docs, commit messages,
+  user-facing strings. The only exception is localization, which may include
+  other languages (e.g. German) where the feature intentionally supports them.
+- Talk to the user in the user's language (e.g. German if the user writes in
+  German), regardless of the repository language.
+
 ## Code rules
 Rust:
 - No `unsafe`. No `unwrap()` / `expect()` outside tests. Use `?` with the
   crate's `Error` type.
+- Code reflects the current state only: never reference development history
+  (past tasks, sessions, migrations, or "we changed X from Y" notes) in code,
+  comments, or doc comments.
 - Validate input before indexing. Return a clear error on bad netlists or
   files; never panic on user input.
 - `#[allow(...)]` requires a comment with the reason.
