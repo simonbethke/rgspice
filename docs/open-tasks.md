@@ -489,9 +489,11 @@ a normal diode (`dioload.c:173-230` has no off special case). The noncon
 guard `!(FIX && off)` is unchanged. Question (c) confirmed by test
 `diode_off_op`: an off diode in `.op` conducts at the solved operating
 point (identical results to the on-diode deck) — C semantics. Question
-(b) (off audit for JFET/switch) stays open as a follow-up task. Docs:
+(b) (off audit for JFET/switch) done 2026-12-08 as a follow-up within
+this task — resolution recorded under open question (b). Docs:
 `netlist-subset.md` diode instance-parameter table + `.op` load init,
-S2 test-table row 7.
+S2 test-table row 7; JFET off semantics + "R8 — divergences from C"
++ test-table row 11; switch model/instance state defaults.
 
 **Motivation:** found during R8 verification (not introduced by R8). In
 rgspice a diode with `off` in a `.op` circuit can never converge: FLOAT
@@ -556,10 +558,29 @@ measured 2026-12-05):**
 - (a) Fix approach: C-faithful FLOAT+off rhsOld path (proposed) vs.
   extending the guard to suppress noncon for off diodes in FLOAT as well
   (simpler, but diverges from C — asking first per AGENTS.md required).
-- (b) Same audit for `off` on other devices: JFET off currently suppresses
-  all noncon (recorded divergence, `netlist-subset.md` "R8 — divergences
-  from C") and forces vgs = vgd = 0 in all phases; switch off is not yet
-  audited. Part of R9 or a follow-up task?
+- (b) Same audit for `off` on other devices — **resolved 2026-12-08**
+  (follow-up within R9):
+  - **JFET** fixed to the diode/BJT pattern (user decision, variant B
+    "R9-konsistent"): off init (`vgs = vgd = 0`) in Jct/Fix only,
+    FLOAT+off via rhsOld + `dev_pnjlim`/`dev_fetlim`, guard
+    `!(FIX && off)`. Deliberate divergence from C recorded in
+    `netlist-subset.md` "R8 — divergences from C": C's JFET noncon
+    guard (`jfetload.c:479-480`) checks `(!MODEINITFIX)|(!MODEUIC)`
+    with no `JFEToff` term (unlike diode/BJT), and the C off-init never
+    calls `DEVpnjlim`, so `icheck` stays 1 → C counts noncon in
+    Fix+off forever → C's `.op` with an off JFET never converges.
+    Test `jfet_off` updated (failing test first): an off JFET conducts
+    at the solved op point (`i(J1) = 1e-4`).
+  - **Switch** audited clean: `switch.rs` is line-faithful to
+    `swload.c` (Jct/Fix state machine, FLOAT hysteresis with the
+    state1 = 0 artifact, noncon on FLOAT state change only); the
+    default without `on`/`off` (off branch) matches C's calloc-
+    zeroed `SWzero_stateGiven`. No code change; doc gaps closed
+    (model-level `on`/`off` = `def_state` rgspice superset, first
+    occurrence wins; instance fallback; default-state bullet).
+  - **BJT** audited clean as a side check: `bjt.rs` off handling is
+    C-faithful (off init in Jct/Fix only, guard `!(FIX && off)` like
+    `bjtload.c:859`). No change.
 - (c) Consequence to confirm with the user: under C semantics an `off`
   diode in `.op` may still conduct at the solved operating point (`off`
   only zeroes the init voltage). If the companion project expects

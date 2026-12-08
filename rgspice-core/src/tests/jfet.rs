@@ -202,8 +202,10 @@ fn jfet_leading_value_area() {
 
 #[test]
 fn jfet_off() {
-    // Row 11: `off=1` on the instance and the bare `off` flag both give
-    // i(J1) = 0 (off forces vgs = vgd = 0 → vds = 0 → cdrain = 0).
+    // Row 11: `off` only zeroes the Jct/Fix init (vgs = vgd = 0); FLOAT
+    // takes the normal rhsOld + limits path, so an off JFET conducts at
+    // the solved operating point (diode/BJT pattern, R9). This deck is
+    // row 1: vgs = −2 → vgst = 1, vds = 5 → saturation → i = 1e-4.
     let r = simulate(&nl(&[
         ".op",
         "VDD 2 0 5",
@@ -212,7 +214,7 @@ fn jfet_off() {
         ".model MODJ NJF VTO=-3 BETA=1E-4",
     ]))
     .unwrap();
-    assert!(close(waveform_value(&r, "i(J1)"), 0.0));
+    assert!(close(waveform_value(&r, "i(J1)"), 1e-4));
     let r2 = simulate(&nl(&[
         ".op",
         "VDD 2 0 5",
@@ -221,7 +223,7 @@ fn jfet_off() {
         ".model MODJ NJF VTO=-3 BETA=1E-4",
     ]))
     .unwrap();
-    assert!(close(waveform_value(&r2, "i(J1)"), 0.0));
+    assert!(close(waveform_value(&r2, "i(J1)"), 1e-4));
 }
 
 #[test]

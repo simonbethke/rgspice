@@ -82,6 +82,21 @@ is the catalog of expected behavior per device family, plus netlists under
 
 ## Changelog
 
+- 2026-12-08 — `off` audit for JFET and switch (R9 follow-up (b)).
+  JFET `off` reworked to the diode/BJT pattern (user decision, variant
+  B): `vgs = vgd = 0` is forced in the Jct/Fix phases only; FLOAT+off
+  runs the normal rhsOld + `dev_pnjlim`/`dev_fetlim` path; the noncon
+  guard is now `!(FIX && off)`. Consequence: an off JFET can conduct at
+  the solved `.op` (test `jfet_off` updated first as the failing test:
+  `i(J1) = 1e-4`). Deliberate divergence from C recorded in
+  `netlist-subset.md` "R8 — divergences from C": C's JFET noncon guard
+  checks `MODEUIC` instead of `JFEToff` and its off-init never calls
+  `DEVpnjlim`, so C's `.op` with an off JFET never converges. Switch
+  audit clean (no code change); doc gaps closed: model-level `on`/`off`
+  (`def_state`, rgspice superset, first occurrence wins), instance
+  fallback to `def_state`, and the neither-flag default (= off branch,
+  C calloc-zeroed `SWzero_stateGiven`). BJT audited clean. `open-tasks.md`
+  R9 question (b) resolved.
 - 2026-12-08 — Task-history references removed from all `.rs` code (comments
   and user-visible strings); history stays in the markdown docs only.
   Dropped `(Rx)`/`(Tx)` markers, "stage S1/S2" wording, decision dates, and

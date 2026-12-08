@@ -656,10 +656,12 @@ Everything else in the C BJT model table (`bjt.c` — `type`, `irb`, `rbm`,
 | `vh` | real | `0` | hysteresis voltage |
 | `ron` | real | not given | given → `gon = 1/ron`; else `gon = 1.0` S (SW_ON_CONDUCTANCE) |
 | `roff` | real | not given | given → `goff = 1/roff`; else `goff = CKTgmin` |
+| `on` / `off` | flag | — | rgspice superset (C's `SWmPTable` has no state parameter): model-level default initial state (`def_state`); **first occurrence wins**; an instance `on`/`off` overrides it |
 
 `gon`/`goff` (C: OPU) → rule 4 on model lines. Switch instance parameters:
 S2 set `on`/`off` (flags, valueless, **last occurrence wins** →
-`SWzero_stateGiven`). Everything else in the C switch instance table
+`SWzero_stateGiven`); an instance without either flag falls back to the
+model `def_state` (above). Everything else in the C switch instance table
 (`vt`/`vh`/`ron`/`roff` as IOPU instance params, `pos_node`, `neg_node`,
 `cont_p_node`, `cont_n_node`, `i`, `p`) → rule 4 on instance lines.
 
@@ -955,8 +957,11 @@ Load (`swload.c:33-146`): `old_current_state = state0[SWswitchstate]`,
 - JCT/FIX, instance `on` (stateGiven): `vh ≥ 0`: `v_ctrl > vt + vh` →
   REALLY_ON, else HYST_ON; `vh < 0`: `v_ctrl > vt − vh` → REALLY_ON, else
   HYST_ON.
-- JCT/FIX, instance `off`: `vh ≥ 0`: `v_ctrl < vt − vh` → REALLY_OFF, else
-  HYST_OFF; `vh < 0`: `v_ctrl < vt + vh` → REALLY_OFF, else HYST_OFF.
+- JCT/FIX, instance `off` — or neither flag (the default: C `tmalloc`
+  zeroes `SWzero_stateGiven`, `sw.c`; rgspice `initial_state` defaults
+  to `false` after the model `def_state`): `vh ≥ 0`: `v_ctrl < vt − vh` →
+  REALLY_OFF, else HYST_OFF; `vh < 0`: `v_ctrl < vt + vh` → REALLY_OFF,
+  else HYST_OFF.
 - FLOAT, `vh > 0` (strict): `v_ctrl > vt + vh` → REALLY_ON;
   `v_ctrl < vt − vh` → REALLY_OFF; else keep `old_current_state`.
 - FLOAT, `vh ≤ 0` (incl. the default 0): `v_ctrl > vt − vh` → REALLY_ON;
@@ -2304,7 +2309,7 @@ Model names are matched case-insensitively. Accepted parameters
 | --- | --- | --- |
 | `area` | 1.0 | device area (multiplies beta, gate-diode saturation current, gate/source/drain conductances) |
 | `m` | 1.0 | multiplicity (multiplies the stamping currents/charges only) |
-| `off` | 0 | 1 = the device is off (current 0, see semantics) |
+| `off` | 0 | 1 = off: zeroes the Jct/Fix init only; FLOAT+off can conduct (see semantics) |
 | `ic` | — | accepted, inert in `.op` (initial condition, transient only) |
 | `ic-vds` | — | accepted, inert in `.op` |
 | `ic-vgs` | — | accepted, inert in `.op` |
@@ -2405,15 +2410,23 @@ Device evaluation (`jfetload.c` `JFETload`):
 - **Nonconvergence** (`.op`, every phase): fires when the initial
   guess `icheck == 1` was used, or `|cghat − cg| ≥ reltol·max + abstol`
   (non-strict, C-faithful), or `|cdhat − cd| > reltol·max + abstol`
-  (strict — the C asymmetry `≥` vs `>` is preserved).
+  (strict — the C asymmetry `≥` vs `>` is preserved). The increment is
+  skipped for an `off` device in the Fix phase only (guard
+  `!(FIX && off)`, the diode/BJT pattern — deliberate divergence from
+  C, see below); FLOAT+off runs the usual checks.
 - **Prime nodes**: created for a device only when `rd` or `rs` ≠ 0;
   C allocates the source prime node first, then the drain prime node
   (`jfetset.c`); rgspice follows that order so node numbering matches.
   When `rd`/`rs` are absent/0 no prime nodes exist and the device
   stamps directly between drain/gate/source.
-- **Off devices** (`off=1`, or the `JCT` fallback in a nonlinear
-  phase): the device contributes no current (`cd = cdrain = 0`,
-  `vgs`/`vgd` initialized to 0), same as the other S2 devices.
+- **Off devices** (`off=1` on the instance or via the model `off`
+  default): in the Jct phase `vgs = vgd = 0` (C `jfetload.c:116-119`,
+  the non-off Jct guess is `−1`); in the Fix phase `vgs = vgd = 0`
+  (same C branch); in FLOAT an off JFET takes the normal rhsOld +
+  `dev_pnjlim`/`dev_fetlim` path like any JFET (C has no FLOAT+off
+  special case). Consequence: an off JFET can conduct at the solved
+  operating point (same semantics as the off diode, R9); `off` is not
+  a "never conducts" flag in `.op`.
 
 ### R8 — errors
 
@@ -2449,7 +2462,7 @@ All in `rgspice-core` unit tests; synthetic netlists with `.op`.
 | 8 | `jfet_no_prime_nodes_when_rd_rs_zero` | `rd`/`rs` = 0 | no prime nodes in the matrix |
 | 9 | `jfet_m_scaling` | `m=3` | `i(J1)` scales by 3 |
 | 10 | `jfet_leading_value_area` | `J1 2 1 0 MODJ 2` (leading value after the model token) | area semantics as for `D` |
-| 11 | `jfet_off` | `off=1` | `i(J1) = 0` |
+| 11 | `jfet_off` | `off=1` / bare `off` | converges; the off JFET conducts at the solved op point: `i(J1) = 1e-4` (same deck as row 1) |
 | 12 | `jfet_temperature` | `tcv`/`bex`/`betatce`/`xti` set, instance `temp=` | `i(J1)` matches hand computation at the instance temperature |
 | 13 | `jfet_instance_temp_dtemp_resolution` | `temp=` and `dtemp=` combos | resolution order per the semantics above |
 | 14 | `jfet_model_rule3_defaults` | model line `area`/`off`/`temp` defaults + instance override | override works |
@@ -2477,12 +2490,19 @@ All in `rgspice-core` unit tests; synthetic netlists with `.op`.
   slots are not needed in `.op`).
 - **Reported current** is `m·cdrain`, not C's OP `id = cd = cdrain −
   cgd` (identical in `.op` where `cgd = 0`).
-- **Off=1 handling**: an off JFET forces `vgs = vgd = 0` in every
-  solver phase and suppresses its nonconvergence increments. C
-  evaluates an off device from its old state in the FLOAT phase only
-  (and C's `.op` runs FLOAT-only, `dcop.c`), which in rgspice's
-  Jct→Fix→Float chain hits IterLim and yields `i(J) ≠ 0`, contradicting
-  the required `i(J1) = 0` for off devices.
+- **Off=1 handling / noncon guard**: rgspice follows the diode/BJT
+  pattern — off init (`vgs = vgd = 0`) in Jct/Fix only, FLOAT+off via
+  rhsOld + limits, guard `!(FIX && off)`. C's JFET noncon guard
+  (`jfetload.c:479-480`) instead checks `(!MODEINITFIX)|(!MODEUIC)`
+  with **no** `JFEToff` term (diode/BJT check `DIOoff`/`BJToff`), and
+  the C off-init branches never call `DEVpnjlim`
+  (`devsup.c:50-84` sets `*icheck` only on trigger), so `icheck` stays
+  1 and C counts noncon in Fix+off on every pass; the Fix → Float
+  transition (requires `noncon == 0`) therefore never completes and
+  C's `.op` with an off JFET does not converge. rgspice deliberately
+  uses the diode/BJT guard instead (user-approved divergence,
+  2026-12-08): an off JFET converges and can conduct at the solved
+  operating point.
 - **Gate diode currents** `ig`/`igd` are computed but not reported as
   output quantities.
 - **Charge block** (`jfetload.c:403-475`) and **bypass block**

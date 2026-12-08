@@ -141,9 +141,10 @@ impl JfetState {
 /// state0 and stamps): updates the 9 DC slots and `state0` on `q`, stamps
 /// `a`/`b` (blindly, C pointer-aliasing semantics), counts `noncon`. The
 /// charge-storage block (`:403-475`) and the bypass block (`:175-205`)
-/// are inert in `.op` and not ported (recorded divergences); off
-/// devices force `vgs = vgd = 0` in every phase and suppress their
-/// noncon increments (recorded divergence).
+/// are inert in `.op` and not ported (recorded divergences). Off devices
+/// zero `vgs`/`vgd` in Jct/Fix only and the noncon guard skips Fix+off
+/// (the diode/BJT pattern; C's guard diverges — see `docs/netlist-subset.md`
+/// "R8 — divergences from C").
 // Mirrors `load_bjt`/`load_diode`: the device state, phase, tolerances
 // and the matrix/rhs are passed individually, as in C.
 #[allow(clippy::too_many_arguments)]
@@ -163,17 +164,24 @@ pub(super) fn load_jfet(
     let mut vgd: f64;
     let mut cghat = 0.0;
     let mut cdhat = 0.0;
-    if q.off {
-        // Divergence: off forces vgs = vgd = 0
-        // in every phase (C zeroes them in JCT and Fix only).
+    if phase == Phase::Jct {
+        // `jfetload.c:112-119`: Jct, off == 0 → −1; Jct+off (like
+        // Fix+off) → 0.
+        if q.off {
+            vgs = 0.0;
+            vgd = 0.0;
+        } else {
+            vgs = -1.0;
+            vgd = -1.0;
+        }
+    } else if q.off && phase == Phase::Fix {
+        // `jfetload.c:116-119`: Fix+off → vgs = vgd = 0 without a limits
+        // call, so `icheck` stays 1; the guard below excludes Fix+off.
         vgs = 0.0;
         vgd = 0.0;
-    } else if phase == Phase::Jct {
-        // `jfetload.c:112-115`: JCT, off == 0.
-        vgs = -1.0;
-        vgd = -1.0;
     } else {
-        // Fix (off == 0) and Float: rhsOld form (`jfetload.c:148-158`).
+        // Fix (off == 0) and Float (off or not): rhsOld form
+        // (`jfetload.c:148-158`); C has no FLOAT+off special case.
         vgs = q.type_
             * (q.gate.map(|i| rhs_old[i]).unwrap_or(0.0)
                 - q.source_prime.map(|i| rhs_old[i]).unwrap_or(0.0));
@@ -300,10 +308,12 @@ pub(super) fn load_jfet(
     let cd = cdrain - cgd;
     q.cdrain = cdrain;
 
-    // Convergence check (`jfetload.c:479-489`): the C guard is always
-    // true in `.op` (`MODEUIC` unset); note the `>=`/`>` asymmetry.
-    // Off devices suppress all noncon (recorded divergence).
-    if !q.off
+    // Convergence check (`jfetload.c:479-489`): note the `>=`/`>`
+    // asymmetry. The guard skips Fix+off only (diode/BJT pattern); C's
+    // guard checks `MODEUIC` instead of `JFEToff`, so C counts noncon in
+    // Fix+off forever (recorded divergence, `docs/netlist-subset.md`
+    // "R8 — divergences from C").
+    if (phase != Phase::Fix || !q.off)
         && (icheck == 1
             || (cghat - cg).abs() >= reltol * cghat.abs().max(cg.abs()) + abstol
             || (cdhat - cd).abs() > reltol * cdhat.abs().max(cd.abs()) + abstol)
