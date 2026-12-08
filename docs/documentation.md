@@ -82,6 +82,19 @@ is the catalog of expected behavior per device family, plus netlists under
 
 ## Changelog
 
+- 2026-12-08 — Mechanical split of `rgspice-core/src/nonlinear.rs` (~2950
+  lines) into `rgspice-core/src/nonlinear/`: `mod.rs` (constants, `Phase`,
+  `NiResult`, `ExpressionState`/`eval_expression`, `BenchCounters`,
+  re-exports), `circuit.rs` (`NonlinearCircuit` struct, `new`,
+  `load`/`load_expressions`, state0 helpers), `solver.rs` (Newton iteration:
+  `conv_test`, `factorize_and_solve`, `niiter`, gmin/source ladders,
+  `solve`, `NonlinearSolution`, `restamped_terminals`), `diode.rs` /
+  `bjt.rs` / `jfet.rs` / `switch.rs` (per-device state + stamping, mirroring
+  C `dioload.c`/`bjtload.c`/`jfetload.c`/`swload.c`), `limits.rs`
+  (`dev_pnjlim`/`dev_fetlim`, C `devsup.c`), `tests.rs` (the former inline
+  `mod tests`). No behavior, public-API (`nonlinear::solve` unchanged),
+  netlist-syntax or output change; items crossing module boundaries became
+  `pub(crate)`/`pub(super)`. Full suite green, clippy clean.
 - 2026-12-08 — Mechanical split of `rgspice-core/src/tests.rs` (~3900 lines,
   222 tests) into domain modules under `rgspice-core/src/tests/` — the
   modules follow the circuit-simulators domains, not the historical task
