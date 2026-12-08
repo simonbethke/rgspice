@@ -82,6 +82,20 @@ is the catalog of expected behavior per device family, plus netlists under
 
 ## Changelog
 
+- 2026-12-08 — Mechanical module split of `rgspice-core/src/parser.rs`
+  (~4700 lines) into `rgspice-core/src/parser/`: `mod.rs` (entry points
+  `parse`/`parse_collect`/`parse_impl`, error `Collector`, `Statement`,
+  `DevicePrefix`, `ModelLine`, `DotKind`/`LineKind`, the `Tokens` cursor and
+  shared helpers), `includes.rs` (text-level `.include`/`.lib` splice),
+  `params.rs` (`.param` grammar, value resolution, expression fallback),
+  `subcircuits.rs` (structural `.subckt` pass, `X` expansion),
+  `models.rs` (`.model` lines, `C_TO_K`), `devices.rs` (device-line dispatch
+  and per-type builders), `sources.rs` (source value specs, functional
+  sources), `postpass.rs` (`H`/`F` control resolution, mutual inductances),
+  `tests.rs` (the former inline `mod tests`). No behavior, public-API
+  (`parser::parse`/`parser::parse_collect` unchanged), netlist-syntax or
+  output change; items crossing module boundaries became `pub(crate)`. Full
+  suite green, clippy clean.
 - 2026-12-08 — Mechanical rename of cryptic identifiers (no behavior,
   public-API, netlist-syntax or output change): `expr` → `expression`
   (module/file, `ExprError`→`ExpressionError`, `ExpressionSource`, `ExprState`→
