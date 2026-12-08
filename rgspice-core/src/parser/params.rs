@@ -411,7 +411,7 @@ pub(crate) fn resolve_items(
 /// built-in parameters (`expression::builtin_param`, docs "R6 — built-in
 /// expression parameters") — else `unknown parameter '<p>' in expression`.
 /// Parameter names are matched case-sensitively (the `pi`/`e` constants
-/// were already folded in `expression::Parser::atom`).
+/// were already folded in `expression::parser::Parser::atom`).
 pub(crate) fn fold_expression_params(
     tree: &expression::Node,
     param_ctx: &ParamContext,

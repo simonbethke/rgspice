@@ -100,7 +100,7 @@ injected compat `.func`s.
 
 **Implementation:** `{param}` substitution in `value.rs`
 (`brace_param`/`value_with_params`, used by `ParamContext::value` at value
-positions); expression language in `expression.rs` (tokenizer, C-verified
+positions); expression language in `expression/` (tokenizer, C-verified
 grammar, eval, analytic derivatives); `VALUE={expr}` E/G recognized in
 `parser.rs` (`device_expression`), parameters folded per instance
 (`fold_expression_params`, valueless formal → has-no-value error at the `X`

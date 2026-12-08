@@ -82,6 +82,19 @@ is the catalog of expected behavior per device family, plus netlists under
 
 ## Changelog
 
+- 2026-12-08 — Mechanical split of `rgspice-core/src/expression.rs` (~1545
+  lines) into `rgspice-core/src/expression/`: `mod.rs` (module doc,
+  `PT_FUDGE`/`NEG_INF` constants, `ExpressionError`, shared `error` helper,
+  re-exports), `tokenize.rs` (`Token` + `tokenize`), `ast.rs` (`Node`,
+  `CmpOp`), `parser.rs` (recursive-descent `Parser` + `parse` entry),
+  `funcs.rs` (the C-verified function semantics `pt_divide`…`ustep`,
+  `almost_equal_ulps`, `cmp0`, `check_range`), `eval.rs` (`Env`, `eval`,
+  `builtin_param`), `differentiate.rs` (`DiffVar`, `differentiate`,
+  `differentiate_pow`, `collect_node_refs`) and `tests.rs` (the former inline
+  `mod tests`). No behavior, netlist-syntax or output change; the
+  crate-internal `expression::…` surface used by `parser`/`nonlinear`/
+  `netlist` is unchanged (re-exported from `mod.rs`); items crossing module
+  boundaries became `pub(crate)`. Full suite green, clippy clean.
 - 2026-12-08 — Mechanical split of `rgspice-core/src/nonlinear.rs` (~2950
   lines) into `rgspice-core/src/nonlinear/`: `mod.rs` (constants, `Phase`,
   `NiResult`, `ExpressionState`/`eval_expression`, `BenchCounters`,
