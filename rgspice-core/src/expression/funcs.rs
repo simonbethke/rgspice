@@ -61,7 +61,7 @@ pub(crate) fn pt_pwr(a: f64, b: f64) -> f64 {
 
 /// AlmostEqualUlps (`ngspice-ngspice/src/maths/misc/equality.c:22`):
 /// compare the two's-complement integer representations; `maxUlps` apart.
-fn almost_equal_ulps(a: f64, b: f64, max_ulps: i64) -> bool {
+pub(crate) fn almost_equal_ulps(a: f64, b: f64, max_ulps: i64) -> bool {
     if a == b {
         return true;
     }

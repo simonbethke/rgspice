@@ -36,6 +36,19 @@ held here.
   `(message, line)`, cap 50) instead of failing fast; the fail-fast
   `simulate` is unchanged; solver errors stay single-error. Contract:
   `netlist-subset.md` "R10 — Multi-error collection at the parse level".
+- S3 (`.tran` transient analysis) is **specified, implementation pending**:
+  the full contract is in `netlist-subset.md` ("S3 — …" sections) —
+  trapezoidal integration order 1/2 (order 1 = backward Euler, no separate
+  BE method in C), automatic step control with truncation-error estimation
+  (`chgtol`/`trtol` live, `itl4`/`maxord` added), `.ic` initial conditions,
+  source functions evaluated at the current time, C/L companion models with
+  first-step history from the op solution (without `uic`) or `ic=`/`.ic`
+  (with `uic`), shared time axis in `SimulationResult`, and the divergences
+  D1–D8. Mirrored in `spec.md` and `porting-plan.md` (S3 status `pending`
+  until the code lands). The stale PULSE argument label (7th arg is the
+  period `Per`, 8th the pulse count `N` — verified via `vsrcload.c:130-132`
+  and `ngspice.txt:1252`) is corrected in "Functional sources (t=0
+  evaluation)" without changing any t=0 result.
 
 ## Documentation map
 
@@ -72,6 +85,9 @@ held here.
   "R10 — required test cases" (7 cases, `collect_*`).
 - **R11 (`K` mutual inductances)**: table in `netlist-subset.md`, section
   "R11 — required test cases" (11 cases, `mutual_*`).
+- **S3 (`.tran` transient)**: table in `netlist-subset.md`, section
+  "S3 — required test cases" (20 cases, `tran_*`; tests land with the S3
+  implementation).
 - Later stages: added to `netlist-subset.md` as each stage is specified.
 
 The C reference's own regression suite (`ngspice-ngspice/tests/`, read-only)
@@ -82,6 +98,67 @@ is the catalog of expected behavior per device family, plus netlists under
 
 ## Changelog
 
+- 2026-12-10 — S3 implementation landed (`.tran` transient analysis):
+  new `rgspice-core/src/nonlinear/tran.rs` — the C/L state ring with
+  per-timepoint rotation, trapezoidal companion models (order 1/2),
+  automatic step control with truncation estimation (`CKTterr`/
+  `CKTtrunc`), `.ic` seeding (op pinning without `uic`, CAPgetic with
+  `uic`), source functions evaluated at the current time, the
+  nextTime/trial loop with the breakpoint path and the two-strikes
+  `Timestep too small`, and the `niiter` protocol (per-trial FLOAT
+  phase, `itl4` limit). `op.rs` refactored for the shared report:
+  `SimulationResult::times` (shared time axis), the `PointData`
+  per-snapshot payload and `build_waves` over the time axis; the `.op`
+  results stay byte-identical. `nonlinear/circuit.rs`/`solver.rs`:
+  `TranRun` run state and the shared `restamp_all` terminal re-stamp.
+  `porting-plan.md`: S3 status → `done`, S3 divergence summary added.
+  20 required tests in `rgspice-core/src/tests/tran.rs`.
+- 2026-12-08 — S3 contract corrections after a deep C re-verification
+  (no code change yet): `netlist-subset.md` "S3 — step control" — the
+  equalising step is `time + 1.9·delta > breaks[0]` → `delta =
+  (breaks[0] − time)/2` with no `breaks[1]`/`minBreak`/`saveDelta`
+  guards (`dctran.c:622-628`; the XSPICE variant is dead); the stale
+  breakpoint throwout happens after each accepted timepoint
+  (`dctran.c:456-457`), not at `:651-662` (XSPICE-only); there is no
+  separate tstop force — tstop is the last breakpoint, hit via the
+  breakpoint cut. "S3 — truncation error control": `CKTterr` divided
+  differences span `states[0]…states[order+1]` inclusive (order 1 → 3
+  buffers, order 2 → 4, `cktterr.c:44-59`). New recorded simplification
+  in "S3 — first-step history": every step after the first enters C in
+  `MODEINITPRED` whose first iteration is only a Newton-start heuristic
+  (`niiter.c:446-447` switches to FLOAT); rgspice runs pure FLOAT Newton
+  per step and reproduces only the `MODEINITTRAN` first-step seeding via
+  an `init_tran` flag. `.ic` sections: device `ic=` on `R`/`C`/`L` is not
+  parsed by rgspice (parser rejects `=`-parameters) — under `uic` every
+  capacitor takes the CAPgetic path, every inductor starts at 0 A.
+- 2026-12-08 — S3 contract specified (`.tran` transient analysis; no code
+  change yet): full "S3 — …" sections in `netlist-subset.md` — grammar +
+  validation (`transetp.c` exact messages), `.ic` (op pinning without
+  `uic`, CAPgetic/`ic=` seeding with `uic`, `cktload.c`/`cktic.c`),
+  `.options` additions (`itl4` 100, `maxord` 2 clamp [1,6]; `chgtol`/
+  `trtol` become live; `xmu` fixed 0.5, `method`/`newtrunc` out of scope),
+  source functions at the current time (all six formulas from
+  `vsrcload.c:97-378`, C simulation-constant defaults; in `.tran` the
+  function wins over `DC`), companion models + state rotation
+  (`dctran.c:742-746`, `niinteg.c`, `nicomcof.c`: order 1 = backward
+  Euler `ag = {1/h, −1/h}`, order 2 = one-step trapezoidal — ngspice has
+  no separate BE method), first-step history resolved (non-uic: op
+  solution via `rhsOld`, seeded in the first `MODEINITTRAN` Newton
+  iteration and frozen by `niiter.c:442-445`; uic: `CAPinitCond`/`ic=`),
+  step control (constants from `dctran.c`/`traninit.c`), truncation
+  control (`cktterr.c`/`ckttrunc.c`, `newdelta > 0.9·delta` accept,
+  5 %-gain order raise, two-strikes `Timestep too small`), output (shared
+  `times` axis, t=0 dump rule, `tstart` gates output only), divergences
+  D1–D8, and 20 required test cases. **PULSE correction**: the 7th
+  argument is the period `Per`, the 8th the pulse count `N` — verified via
+  `vsrcload.c:130-132` (`coeffs[6]` → PER), `ngspice.txt:1252` and the
+  fixture `tests/regression/model/bjt-qco-1.cir:12`; the stale C comment
+  at `vsrcload.c:150` is not followed (divergence D6). The S2 doc label
+  `PULSE(... [Pw] [N])` corrected to `[Pw] [Per] [N]` (t=0 results
+  unaffected). Mirrored in `spec.md` (scope, `times` field, `.tran`/`.ic`
+  statement rows, options, errors) and `porting-plan.md` (S3 row: wrong C
+  refs `cktran.c`/`trantran.c` replaced by the real handlers; BE
+  clarification). S3 status flips to `done` only when the code lands.
 - 2026-12-08 — R14 `a`-suffix decision closed (user decision): status
   quo — `a`/`A` stay out of the suffix table, `1a` = 1 (LTspice-faithful,
   via the R13 letter-tail rule); the C behavior (`a` = 1e-18,

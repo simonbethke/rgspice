@@ -31,6 +31,7 @@ pub use ast::Node;
 pub use differentiate::{collect_node_refs, differentiate, DiffVar};
 pub(crate) use eval::builtin_param;
 pub use eval::{eval, Env};
+pub(crate) use funcs::almost_equal_ulps;
 pub use parser::parse;
 
 /// PTfudge_factor (`ptfuncs.c:17`), used by PTdivide and PTpwr.

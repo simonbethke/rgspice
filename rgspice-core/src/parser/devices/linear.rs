@@ -4,7 +4,7 @@
 
 use crate::error::{Error, Result};
 use crate::netlist::{Circuit, Device, Element, ElementKind, Mutual, NodeRef};
-use crate::parser::sources::spec_source;
+use crate::parser::sources::{extract_source_func, spec_source};
 use crate::parser::{is_multiplier, node, rejoin, ParamContext, Statement};
 
 /// Handle one `K` mutual inductance line: the LTspice
@@ -116,6 +116,7 @@ pub(super) fn device_lin(
                 value: v,
                 ac: None,
                 rser: None,
+                func: None,
             }));
             Ok(())
         }
@@ -129,6 +130,17 @@ pub(super) fn device_lin(
                 ));
             }
             let spec = spec_source(p, param_ctx, stmt.line)?;
+            let func = extract_source_func(p, param_ctx, stmt.line)?;
+            // PWL non-increasing time points (C `vsrcpar.c:116-122` for V,
+            // `isrcpar.c:116-122` for I; the noun matches the device kind).
+            if let Some(f) = &func {
+                if f.pwl_nonincreasing() {
+                    circuit.warnings.push(format!(
+                        "{} source '{name}' has non-increasing PWL time points",
+                        kind.noun()
+                    ));
+                }
+            }
             circuit.devices.push(Device::Lin(Element {
                 name: name.to_string(),
                 kind,
@@ -137,6 +149,7 @@ pub(super) fn device_lin(
                 value: spec.value,
                 ac: spec.ac,
                 rser: None,
+                func,
             }));
             Ok(())
         }
@@ -213,6 +226,7 @@ fn device_inductor(
         value: v,
         ac: None,
         rser,
+        func: None,
     }));
     Ok(())
 }

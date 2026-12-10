@@ -250,6 +250,7 @@ mod tests {
             value,
             ac: None,
             rser: None,
+            func: None,
         }
     }
 

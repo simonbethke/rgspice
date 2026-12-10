@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::error::{Error, Result};
-use crate::netlist::{Circuit, ElementKind, Model, NodeRef};
+use crate::netlist::{Circuit, ElementKind, Model, NodeRef, TranSpec};
 use crate::options;
 use crate::value::{brace_param, is_param_name, value_with_params};
 
@@ -276,7 +276,13 @@ fn parse_impl(input: &str, collector: &mut Collector) -> Result<Circuit> {
     }
     let params = finalize_params(param_entries, collector)?;
     for stmt in &option_stmts {
-        if let Err(e) = options::apply_opts(&stmt.rest, &mut circuit.options, stmt.line, &params) {
+        if let Err(e) = options::apply_opts(
+            &stmt.rest,
+            &mut circuit.options,
+            stmt.line,
+            &params,
+            &mut circuit.warnings,
+        ) {
             match collector.handle(e) {
                 Some(e) => return Err(e),
                 None => continue,
@@ -317,7 +323,8 @@ fn parse_impl(input: &str, collector: &mut Collector) -> Result<Circuit> {
     for fs in &deck.stmts {
         let stmt = &fs.stmt;
         if stmt.first.starts_with('.') {
-            let kind = match dot_statement(&mut circuit, stmt) {
+            let param_ctx = param_ctx_for(fs.ctx, &deck.ctxs, &params);
+            let kind = match dot_statement(&mut circuit, stmt, &param_ctx) {
                 Ok(k) => k,
                 Err(e) => match collector.handle(e) {
                     Some(e) => return Err(e),
@@ -362,7 +369,13 @@ fn parse_impl(input: &str, collector: &mut Collector) -> Result<Circuit> {
     // The body `.options` lines (global `.param` substitution; accepted
     // edge, see `netlist-subset.md`).
     for stmt in &body_option_stmts {
-        if let Err(e) = options::apply_opts(&stmt.rest, &mut circuit.options, stmt.line, &params) {
+        if let Err(e) = options::apply_opts(
+            &stmt.rest,
+            &mut circuit.options,
+            stmt.line,
+            &params,
+            &mut circuit.warnings,
+        ) {
             match collector.handle(e) {
                 Some(e) => return Err(e),
                 None => continue,
@@ -420,6 +433,9 @@ fn parse_impl(input: &str, collector: &mut Collector) -> Result<Circuit> {
     resolve_controls(&mut circuit, &device_lines, collector)?;
     // Post-pass: `K` reference validation (forward references valid).
     resolve_mutual(&circuit, &device_lines, collector)?;
+    // Post-pass: `.ic` node existence (only meaningful with `.tran`; an
+    // `.op`-only deck accepts and ignores the `.ic`).
+    resolve_ics(&mut circuit);
     Ok(circuit)
 }
 
@@ -516,8 +532,14 @@ fn logical_lines(input: &str, collector: &mut Collector) -> Result<Vec<Statement
     Ok(out)
 }
 
-/// Handle one dot-statement.
-fn dot_statement(circuit: &mut Circuit, stmt: &Statement) -> Result<DotKind> {
+/// Handle one dot-statement. `param_ctx` enables the `.param`/unit value
+/// substitution of the `.tran`/`.ic` arguments (the other statements carry
+/// no value tokens).
+fn dot_statement(
+    circuit: &mut Circuit,
+    stmt: &Statement,
+    param_ctx: &ParamContext,
+) -> Result<DotKind> {
     let kw = stmt.first.to_ascii_lowercase();
     match kw.as_str() {
         ".title" => {
@@ -537,11 +559,112 @@ fn dot_statement(circuit: &mut Circuit, stmt: &Statement) -> Result<DotKind> {
                     stmt.line,
                 ));
             }
+            if circuit.tran.is_some() {
+                return Err(Error::at(
+                    "'.op' and '.tran' are mutually exclusive (one analysis per netlist)",
+                    stmt.line,
+                ));
+            }
             if circuit.has_op {
                 return Err(Error::at(".op given more than once", stmt.line));
             }
             circuit.has_op = true;
             circuit.op_line = Some(stmt.line);
+            Ok(DotKind::Other)
+        }
+        ".tran" => {
+            if circuit.has_op {
+                return Err(Error::at(
+                    "'.op' and '.tran' are mutually exclusive (one analysis per netlist)",
+                    stmt.line,
+                ));
+            }
+            if circuit.tran.is_some() {
+                return Err(Error::at(".tran given more than once", stmt.line));
+            }
+            // Scan the tokens: `uic` (any case, any position — divergence D3)
+            // sets the flag; otherwise a numeric argument (full value grammar,
+            // incl. units and `.param`); anything else is an unknown-parameter
+            // error (D3: hard error, where C warns and ignores).
+            let mut nums: Vec<f64> = Vec::new();
+            let mut uic = false;
+            for tok in &stmt.rest {
+                if tok.eq_ignore_ascii_case("uic") {
+                    uic = true;
+                } else if let Ok(v) = param_ctx.value(tok, stmt.line) {
+                    nums.push(v);
+                } else {
+                    return Err(Error::at(
+                        format!("unknown parameter '{tok}' on '.tran'"),
+                        stmt.line,
+                    ));
+                }
+            }
+            if nums.len() < 2 {
+                return Err(Error::at(
+                    "'.tran' requires at least two arguments (Tstep Tstop)",
+                    stmt.line,
+                ));
+            }
+            let (tstep, tstop) = (nums[0], nums[1]);
+            if tstep <= 0.0 {
+                return Err(Error::at(
+                    "TSTEP is invalid, must be greater than zero.",
+                    stmt.line,
+                ));
+            }
+            if tstop <= 0.0 {
+                return Err(Error::at(
+                    "TSTOP is invalid, must be greater than zero.",
+                    stmt.line,
+                ));
+            }
+            let tstart = if nums.len() > 2 { nums[2] } else { 0.0 };
+            if tstart >= tstop {
+                return Err(Error::at(
+                    "TSTART is invalid, must be less than TSTOP.",
+                    stmt.line,
+                ));
+            }
+            // Tmax: any value accepted (no validation); `<= 0` derives it from
+            // tstep/tstop in the driver.
+            let tmax = if nums.len() > 3 { nums[3] } else { 0.0 };
+            circuit.tran = Some(TranSpec {
+                tstep,
+                tstop,
+                tstart,
+                tmax,
+                uic,
+                line: stmt.line,
+            });
+            Ok(DotKind::Other)
+        }
+        ".ic" => {
+            // `V(<node>) = <value>` pairs (several per line), collected in deck
+            // order. The node-existence check runs after Pass 2b
+            // (`resolve_ics`); `.ic` without `.tran` is accepted and ignored.
+            let rest = &stmt.rest;
+            let mut i = 0;
+            while i < rest.len() {
+                let invalid = || {
+                    Error::at(
+                        "invalid '.ic' entry (expected 'V(<node>) = <value>')",
+                        stmt.line,
+                    )
+                };
+                if rest.len() - i < 3 {
+                    return Err(invalid());
+                }
+                let Some(node) = ic_node(&rest[i]) else {
+                    return Err(invalid());
+                };
+                if rest[i + 1] != "=" {
+                    return Err(invalid());
+                }
+                let value = param_ctx.value(&rest[i + 2], stmt.line)?;
+                circuit.ics.push((node, value));
+                i += 3;
+            }
             Ok(DotKind::Other)
         }
         ".options" => Ok(DotKind::Options), // deferred: needs the `.param` table
@@ -629,6 +752,52 @@ fn node(token: &str, line: u32) -> Result<NodeRef> {
         return Err(Error::at(format!("invalid node name '{token}'"), line));
     }
     Ok(NodeRef::Named(token.to_string()))
+}
+
+/// Extract the node name of an `.ic` `V(<node>)` token: the token must be
+/// `V(...)` / `v(...)` with a non-empty node and a closing `)`. `None` for
+/// any other token (an invalid `.ic` entry). Node names are ASCII, so the
+/// byte slicing is char-boundary safe.
+fn ic_node(token: &str) -> Option<String> {
+    let bytes = token.as_bytes();
+    if bytes.len() < 4 || bytes[1] != b'(' || bytes[bytes.len() - 1] != b')' {
+        return None;
+    }
+    if !matches!(bytes[0], b'V' | b'v') {
+        return None;
+    }
+    Some(token[2..token.len() - 1].to_string())
+}
+
+/// Post-pass: `.ic` node existence (docs "S3 — `.ic` initial conditions").
+/// With `.tran` present, an ic on a node no device references (and that is
+/// not the reference node `0`/`gnd`) is dropped with a warning; without
+/// `.tran` the `.ic` is accepted and ignored (no check, no warning). C:
+/// `inppas3.c:143-147`.
+fn resolve_ics(circuit: &mut Circuit) {
+    if circuit.tran.is_none() || circuit.ics.is_empty() {
+        return;
+    }
+    let mut existing: HashSet<String> = HashSet::new();
+    for d in &circuit.devices {
+        for n in d.terminals() {
+            if let NodeRef::Named(name) = n {
+                existing.insert(name);
+            }
+        }
+    }
+    let ics = std::mem::take(&mut circuit.ics);
+    let mut kept: Vec<(String, f64)> = Vec::with_capacity(ics.len());
+    for (node, value) in ics {
+        if node == "0" || node == "gnd" || existing.contains(&node) {
+            kept.push((node, value));
+        } else {
+            circuit
+                .warnings
+                .push(format!("IC on non-existent node '{node}', ignored"));
+        }
+    }
+    circuit.ics = kept;
 }
 
 /// Split a parameter token into (bare name, inline value part). A leading

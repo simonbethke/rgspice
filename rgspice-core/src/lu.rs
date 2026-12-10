@@ -68,6 +68,14 @@ impl Dense {
         self.v[i * self.n + i] += val;
     }
 
+    /// Set the entry `(r, c)` to `val` (overwrites). The `.ic` pinning
+    /// (`cktload.c` `ZeroNoncurRow`) zeroes the non-current entries of a
+    /// pinned node's row this way.
+    #[inline]
+    pub fn set(&mut self, r: usize, c: usize, val: f64) {
+        self.v[r * self.n + c] = val;
+    }
+
     /// Swap rows `i` and `j`.
     #[inline]
     pub fn swap_rows(&mut self, i: usize, j: usize) {

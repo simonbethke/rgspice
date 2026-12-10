@@ -10,46 +10,55 @@ circuit simulator (netlist → MNA assembly → solve → analysis).
 ever disagree, `netlist-subset.md` and the code win. Stage status and plan:
 `porting-plan.md`.
 
-## Current scope (stages S1–S2, T1a–T1b, R3, R8)
+## Current scope (stages S1–S3, T1a–T1b, R3, R8)
 
-- One analysis: **`.op`** (DC operating point):
-  - **Linear elements R, C, L, V, I** — solved directly (exact).
-  - **Controlled dependent sources** (T1a, pulled before S3):
-    `H` (ccvs), `E` (vcvs), `G` (vccs), `F` (cccs) — linear stamps, work in
-    both solver paths; CCVS is `H`-only (`V` stays independent).
-  - **`.param`** (T1a, simple form; expressions since R6): `name=value` with
-    numeric (+ unit suffix) **or expression** values resolved iteratively in
-    any declaration order (`parametric cycle involving '<names>'` on
-    dependency cycles); a bare parameter name **or `{param}` brace form** (R3)
-    at a value position is substituted. Expressions may also reference the
-    built-in parameters `gmin`/`temp`/`time`/`tnom` (LTspice defaults
-    1e-12/27/0/27, case-insensitive; a user `.param` of the same name wins;
-    details: `netlist-subset.md`, "R6 — built-in expression parameters").
-    Details: `netlist-subset.md`, "R6 — `.param` expressions".
-  - **Nonlinear devices**: diodes (`D`), BJTs (`Q`, npn/pnp), JFETs
-    (`J`, njf/pjf, R8) and voltage-controlled switches (`S`), each with a
-    `.model` definition — solved with the Newton + gmin/source-stepping
-    ladder (converged operating point; `operating point did not converge`
-    on failure).
-  - **Subcircuits** (T1b): `.subckt`/`.ends` definitions with `X` instance
-    lines, formal parameters (inline `pname=value` or `params:`), and
-    named instance overrides. Flattened at parse time into the plain deck
-    above (renamed devices/nodes/models per instance). Details:
-    `netlist-subset.md`, "T1b — subcircuits".
-  - **Behavioral E/G sources** (R3): `En n+ n- VALUE={expr}` /
-    `Gn n+ n- VALUE={expr}` with an LTspice/MaxTubes expression language
-    (`V(n)`, parameters incl. the built-ins `gmin`/`temp`/`time`/`tnom`,
-    `+ - * / ^ **`, `LOG`/`EXP`/`SQRT`/`PWR`/`PWRS`/
-    `SGN`/`ATAN`/`ABS`/`URAMP`/`TANH`/`IF`, ternary `?:`, comparisons),
-    evaluated in `.op` with the Newton solver. `.op`-only; B-sources and
-    `I(...)` references out of scope. Details: `netlist-subset.md`,
-    "R3 — `{param}` braces and `VALUE={expr}` expression sources".
-- Not yet available: `.tran`, `.dc`, `.ac`, `.tf`, `.pz`, MOSFETs,
-  functional sources, `.measure`, `.ic`. Unsupported input fails with a
-  **clear error** (section "Errors"), never silently.
-- Stage roadmap (S3 `.tran`, S4 `.dc`+MOS, S5 small-signal, S6 WASM
-  packaging; T1b subcircuits done after T1a): `porting-plan.md`, status
-  table.
+- Analyses: **`.op`** (DC operating point) and **`.tran`** (transient, S3):
+  - **`.op`**:
+    - **Linear elements R, C, L, V, I** — solved directly (exact).
+    - **Controlled dependent sources** (T1a, pulled before S3):
+      `H` (ccvs), `E` (vcvs), `G` (vccs), `F` (cccs) — linear stamps, work in
+      both solver paths; CCVS is `H`-only (`V` stays independent).
+    - **`.param`** (T1a, simple form; expressions since R6): `name=value` with
+      numeric (+ unit suffix) **or expression** values resolved iteratively in
+      any declaration order (`parametric cycle involving '<names>'` on
+      dependency cycles); a bare parameter name **or `{param}` brace form** (R3)
+      at a value position is substituted. Expressions may also reference the
+      built-in parameters `gmin`/`temp`/`time`/`tnom` (LTspice defaults
+      1e-12/27/0/27, case-insensitive; a user `.param` of the same name wins;
+      details: `netlist-subset.md`, "R6 — built-in expression parameters").
+      Details: `netlist-subset.md`, "R6 — `.param` expressions".
+    - **Nonlinear devices**: diodes (`D`), BJTs (`Q`, npn/pnp), JFETs
+      (`J`, njf/pjf, R8) and voltage-controlled switches (`S`), each with a
+      `.model` definition — solved with the Newton + gmin/source-stepping
+      ladder (converged operating point; `operating point did not converge`
+      on failure).
+    - **Subcircuits** (T1b): `.subckt`/`.ends` definitions with `X` instance
+      lines, formal parameters (inline `pname=value` or `params:`), and
+      named instance overrides. Flattened at parse time into the plain deck
+      above (renamed devices/nodes/models per instance). Details:
+      `netlist-subset.md`, "T1b — subcircuits".
+    - **Behavioral E/G sources** (R3): `En n+ n- VALUE={expr}` /
+      `Gn n+ n- VALUE={expr}` with an LTspice/MaxTubes expression language
+      (`V(n)`, parameters incl. the built-ins `gmin`/`temp`/`time`/`tnom`,
+      `+ - * / ^ **`, `LOG`/`EXP`/`SQRT`/`PWR`/`PWRS`/
+      `SGN`/`ATAN`/`ABS`/`URAMP`/`TANH`/`IF`, ternary `?:`, comparisons),
+      evaluated in `.op` with the Newton solver. `.op`-only; B-sources and
+      `I(...)` references out of scope. Details: `netlist-subset.md`,
+      "R3 — `{param}` braces and `VALUE={expr}` expression sources".
+  - **`.tran Tstep Tstop [Tstart [Tmax]] [uic]`** (S3): transient analysis
+    with automatic step control and truncation-error estimation
+    (`chgtol`/`trtol`), **trapezoidal integration of order 1 and 2**
+    (order 1 = backward Euler; no separate BE method, as in C), C/L
+    companion models with state history, source functions (`PULSE`/`SINE`/
+    `EXP`/`PWL`/`SFFM`/`AM`) evaluated at the current time, and `.ic`
+    initial conditions. Newton-only per step; `.op` and `.tran` are
+    mutually exclusive (one analysis per netlist). Full contract:
+    `netlist-subset.md`, "S3 — …" sections.
+- Not yet available: `.dc`, `.ac`, `.tf`, `.pz`, MOSFETs, `.measure`.
+  Unsupported input fails with a **clear error** (section "Errors"), never
+  silently.
+- Stage roadmap (S4 `.dc`+MOS, S5 small-signal, S6 WASM packaging):
+  `porting-plan.md`, status table.
 
 ## Requirements
 
@@ -98,7 +107,8 @@ pub fn simulate_collect(input: &str) -> std::result::Result<SimulationResult, Ve
 /// Result alias used throughout rgspice.
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// One named waveform. For `.op`, `points` holds a single sample.
+/// One named waveform. For `.op`, `points` holds a single sample; for
+/// `.tran`, one sample per entry of `SimulationResult::times`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Waveform {
     /// Display name, e.g. `v(2)` or `i(R1)`.
@@ -112,13 +122,20 @@ pub struct Waveform {
 pub struct SimulationResult {
     /// The `.title` text, if present.
     pub title: Option<String>,
+    /// Shared time axis: one entry per accepted timepoint, in time order.
+    /// `.op`: `[0.0]`. `.tran`: the dumped timepoints — including t = 0
+    /// without `uic`, excluding it with `uic` — gated by `Tstart`
+    /// (`netlist-subset.md`, "S3 — output"). Every waveform's `points`
+    /// has the same length.
+    pub times: Vec<f64>,
     /// Node voltages first (first-appearance order, including `v(0)` = 0),
     /// then device currents (netlist order).
     pub waveforms: Vec<Waveform>,
     /// Warnings (warn-and-continue diagnostics): a diode instance
     /// `m ≤ 0`, a BJT model `is ≤ 0`, or a JFET instance `m ≤ 0` /
-    /// model `fc > 0.95` (each reset to a sane value).
-    /// Empty for S1 netlists and healthy S2/R8 netlists.
+    /// model `fc > 0.95` (each reset to a sane value); in `.tran`: an
+    /// unknown `.ic` node, `maxord` clamps, PWL/SFFM/AM source warnings.
+    /// Empty for healthy netlists.
     pub warnings: Vec<String>,
 }
 
@@ -200,7 +217,9 @@ i(R2) = 0.001
 | Statement | Meaning |
 | --- | --- |
 | `.title <text…>` | Echoed in `SimulationResult::title`. At most once. |
-| `.op` | The DC operating point. **Required** (no other analysis), at most once, no arguments. |
+| `.op` | The DC operating point. At most once, no arguments. Mutually exclusive with `.tran` (one analysis per netlist). |
+| `.tran Tstep Tstop [Tstart [Tmax]] [uic]` (S3) | Transient analysis. `Tstep`/`Tstop` required (Tstep first!); `Tstart` gates output only (simulation starts at t = 0); `Tmax` caps the step; `uic` (case-insensitive) skips the DC op and uses `.ic`/device `ic=` initial conditions. Exact validation messages: `netlist-subset.md`, "S3 — grammar and validation". |
+| `.ic V(<node>) = <value> [V(<node2>) = <value2> …]` (S3) | Initial conditions (S3). Only the `V(<node>)` form; several pairs per line. Unknown node → warning `IC on non-existent node '<name>', ignored`, pair skipped. With `.tran`: pins the node in the pre-tran op (without `uic`) or seeds the C/L history (with `uic`, capacitor `ic=` wins). In an `.op`-only deck: accepted and **ignored**. |
 | `.options key=value …` | See below. |
 | `.param name=value …` | Parameter definitions (T1a, simple form): `name=value` pairs (whitespace and/or `;` separated), numeric + unit-suffix values, or expressions over other parameters (R6, resolved iteratively; unit suffixes plain-values only). A bare parameter name or `{param}` brace form (R3) at a value position (R/C/L/V/I values, gains, D/Q/S leading values, model/instance parameter values, `.options` values) is substituted. Last definition wins. Anywhere in the deck. Details: `netlist-subset.md`, "T1a — …" and "R6 — `.param` expressions". |
 | `.model <name> <type> [params…]` | Model definition for `D`/`Q`/`J`/`S` devices (`type` = `d`, `npn`, `pnp`, `njf`, `pjf`, `sw`, matched case-insensitively; `(`/`)` separate tokens, so the LTspice form `.model NAME D(IS=1N)` works); may appear anywhere (two-pass parsing). Parameter tables: `netlist-subset.md`, "S2 — model statements" and "R8 — JFET". |
@@ -259,7 +278,7 @@ is the Rust `f64` display, e.g. `inf`). Full contract:
 sources".
 
 Rejected with clear errors:
-MOSFETs, `.ic`, `.control`; model types other than
+MOSFETs, `.control`; model types other than
 `d`/`npn`/`pnp`/`njf`/`pjf`/`sw`
 (matched case-insensitively; `unknown model type '<tok>'`, quoted as
 written); model/instance parameters outside the S2/R8 set
@@ -285,8 +304,11 @@ the front. Values must be finite.
 `V`/`I` accept the transient function forms `SIN`/`SINE`, `PULSE`, `EXP`,
 `PWL`, `SFFM`, `AM` (case-insensitive, at least 2 arguments) in the value
 spec: `Vn a b [DC <v>] FUNC(<args>) [AC <v>]`, keywords in any order;
-arguments may reference `.param`s. In `.op` the function is evaluated at
-**t = 0** (C `vsrcload.c:85-91`, matching LTspice's `.op` behaviour):
+arguments may reference `.param`s. `PULSE(V1 V2 [Td] [Tr] [Tf] [Pw] [Per] [N])`:
+the 7th argument is the **period** `Per`, the 8th the pulse count `N`
+(`N > 0` ends the train after `N·Per`).
+
+In `.op` the function is evaluated at **t = 0** (C `vsrcload.c:85-91`, matching LTspice's `.op` behaviour):
 `SINE` → `Vo + Va·sin(Phase)` (phase in degrees), `PULSE` → `V1`, `EXP` →
 `V1`, `SFFM`/`AM` → 0, `PWL` → the first value (interpolated if the first
 breakpoint is negative). An explicit `DC <v>` wins over the function
@@ -296,7 +318,12 @@ function: clear errors (exact messages in `netlist-subset.md`,
 "S1 — errors"). Full contract: `netlist-subset.md`, "Functional sources
 (t=0 evaluation)".
 
-### `.options` keys (S1–S2)
+In `.tran` (S3) the function is evaluated at the **current simulation time**
+and **wins** over `DC <v>`; the pre-tran op evaluates it at t = 0 with the
+C simulation-constant defaults (`netlist-subset.md`, "S3 — source functions
+in `.tran`").
+
+### `.options` keys (S1–S3)
 
 Unknown key → error. Defaults in parentheses.
 
@@ -309,6 +336,7 @@ Unknown key → error. Defaults in parentheses.
 | `vntol` | 1e-6 | | `itl1` | 100 |
 | `chgtol` | 1e-14 | | `itl2` | 100 |
 | `trtol` | 7.0 | | `srcsteps` (alias `itl6`) | 1 |
+| `itl4` | 100 | | `maxord` | 2 |
 | `noopiter` | off (flag) | | `pivtol` | 1e-13 |
 | | | | `pivrel` | 1e-3 |
 
@@ -319,8 +347,14 @@ uses: `reltol`/`abstol`/`vntol` (convergence test), `gmin`/`gshunt`/
 conductance floor), `itl1` (Newton iteration limit), `itl2` (iteration
 limit of the ladder passes), `srcsteps` (source-stepping steps),
 `noopiter` (skip the first plain Newton pass), `temp` (device temperature,
-K) and `tnom` (BJT/JFET model default). `chgtol`, `trtol`, `pivrel` remain
-stored.
+K) and `tnom` (BJT/JFET model default).
+
+The `.tran` path (S3) additionally uses: `itl4` (transient Newton
+iteration limit), `maxord` (maximum integration order, clamped to [1, 6]
+with a warning), `chgtol`/`trtol` (truncation-error control,
+`netlist-subset.md`, "S3 — truncation error control"), `reltol`/`abstol`
+(tolerances in `CKTterr`). `pivrel` remains stored. `xmu` is fixed at 0.5;
+the `method`/`newtrunc` options are out of scope in S3.
 
 ### Sign conventions (currents)
 
@@ -355,8 +389,12 @@ when the subcircuit connects to the outside only through its pins — see
 1. `v(<node>)` for **every** node referenced by any device, in
    first-appearance order — including `v(0)` = 0.0 for the reference.
 2. `i(<name>)` for **every** device, in netlist order (name as written;
-   `i(Cn)` = 0.0 in `.op`; `K` devices are skipped — a mutual inductance
-   has no current).
+   `K` devices are skipped — a mutual inductance has no current). In
+   `.op`, `i(Cn)` = 0.0. In `.tran`, `i(Cn)` is the capacitor companion
+   current (0 at the t = 0 dump, before the first trial step seeds it),
+   and `i(In)` is the source-function value `f(t)` at the sample time when
+   the line carries a function (else the plain value); `i(Ln)` and `i(Vn)`
+   stay the branch current. See `netlist-subset.md` § "S3 — output".
 3. `i(<chain>:<port>)` for **every** pin of every expanded `X`
    subcircuit instance, **appended** after the device currents, in
    instance expansion order (a nested instance follows its parent), each
@@ -368,12 +406,16 @@ when the subcircuit connects to the outside only through its pins — see
    See `netlist-subset.md` § "R17 — Subcircuit pin currents".
 
 For `.op` each waveform's `points` holds exactly **one** sample (the
-operating point; conceptual axis point 0.0). Two-node forms like
+operating point; conceptual axis point 0.0, `times = [0.0]`). For `.tran`
+(S3) all waveforms share the `times` axis (`points[i]` = value at
+`times[i]`); the axis is strictly increasing and contains t = 0 only
+without `uic` (with `uic` the first dumped point is > 0); `Tstart` gates
+the dump (`times[0] >= Tstart`). Two-node forms like
 `v(n1,n2)` are not emitted — consumers compute differences.
-`warnings` is empty unless a diode instance `m ≤ 0`, a BJT model
-`is ≤ 0`, or a JFET model `fc > 0.95` (clamped) / a JFET instance
-`m ≤ 0` was reset to a sane value (stage S2/R8, warn-and-continue,
-mirroring the C reference).
+`warnings` is empty unless a warn-and-continue diagnostic fired (S2/R8:
+diode instance `m ≤ 0`, BJT model `is ≤ 0`, JFET model `fc > 0.95` /
+instance `m ≤ 0`; S3: unknown `.ic` node, `maxord` clamp, PWL/SFFM/AM
+source warnings).
 
 ## Errors
 
@@ -390,7 +432,13 @@ All failures return `Err(Error { message, line })`:
 
 | Condition | Message (exact) |
 | --- | --- |
-| no `.op` in netlist | `no analysis specified — only '.op' is supported` |
+| no `.op`/`.tran` in netlist | `no analysis specified — only '.op' is supported` |
+| `.tran` with `Tstop <= 0` (S3) | `TSTOP is invalid, must be greater than zero.` |
+| `.tran` with `Tstep <= 0` (S3) | `TSTEP is invalid, must be greater than zero.` |
+| `.tran` with `Tstart >= Tstop` (S3) | `TSTART is invalid, must be less than TSTOP.` |
+| `.tran` with an unknown parameter token (S3, divergence D3: C warns+ignores) | `unknown parameter '<tok>' on '.tran'` |
+| `.tran` + `.op` in one deck, or two `.tran` lines (S3) | `'.op' and '.tran' are mutually exclusive (one analysis per netlist)` / `.tran given more than once` |
+| `.tran` step control hits `delmin` twice (S3, divergence D8) | `timestep too small during '.tran' — circuit may be unstable or contain a loop of ideal elements` |
 | no element touches `0`/`gnd` | `circuit has no reference node '0' (or 'gnd')` |
 | singular matrix in solve | `singular matrix in .op — a node has no DC path to the reference, or ideal voltage sources form a loop without resistance` |
 | unknown device prefix | `unrecognized device '<token>'` |

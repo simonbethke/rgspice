@@ -1,5 +1,6 @@
-//! The `.op` driver: parse, check, solve, report (the
-//! nonlinear path solves diodes, BJTs, JFETs and switches).
+//! The `.op`/`.tran` driver: parse, check, solve, report (the nonlinear
+//! path solves diodes, BJTs, JFETs, switches and — in `.tran` — the C/L
+//! companion models and the time evaluation of the source functions).
 
 use crate::error::{Error, Result};
 use crate::lu;
@@ -8,13 +9,49 @@ use crate::netlist::{Circuit, Device, ElementKind, NodeRef};
 use crate::nonlinear;
 use crate::parser;
 
-/// One named waveform. For `.op`, `points` is `[0.0]` with the single value.
+/// One named waveform. For `.op`, `points` holds a single sample; for
+/// `.tran`, one sample per entry of `SimulationResult::times`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Waveform {
     /// Display name, e.g. `v(2)` or `i(R1)`.
     pub name: String,
-    /// Sample values (`.op`: one sample at `points[0] == 0.0`).
+    /// Sample values (`.op`: one sample, at the conceptual axis point 0.0).
     pub points: Vec<f64>,
+}
+
+/// The per-snapshot report payload: the device currents and the re-stamped
+/// terminal currents of one solution, plus (in `.tran`) the capacitor
+/// companion currents and the current-source function values. `None` marks
+/// a payload the solution kind does not produce; the report then falls
+/// back to its closed forms (`i(Cn) = 0`, `i(In)` the plain value). Shared
+/// by the `.op` report and the `.tran` snapshots (`nonlinear/tran.rs`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct PointData {
+    /// The diode currents (`cd`), netlist order.
+    pub(crate) diode_currents: Option<Vec<f64>>,
+    /// The BJT currents (`m·cc`), netlist order.
+    pub(crate) bjt_currents: Option<Vec<f64>>,
+    /// The JFET drain currents (`m·cdrain`), netlist order.
+    pub(crate) jfet_currents: Option<Vec<f64>>,
+    /// The switch currents (`g·(v(n+) − v(n−))`), netlist order.
+    pub(crate) switch_currents: Option<Vec<f64>>,
+    /// The expression-source currents (E the branch current, G the
+    /// expression value), netlist order.
+    pub(crate) expression_currents: Option<Vec<f64>>,
+    /// The re-stamped diode terminal currents (`[f64; 2]` per device).
+    pub(crate) diode_terminals: Option<Vec<[f64; 2]>>,
+    /// The re-stamped BJT terminal currents (`[f64; 4]` per device).
+    pub(crate) bjt_terminals: Option<Vec<[f64; 4]>>,
+    /// The re-stamped JFET terminal currents (`[f64; 3]` per device).
+    pub(crate) jfet_terminals: Option<Vec<[f64; 3]>>,
+    /// The re-stamped expression-source terminal currents (`[f64; 2]`).
+    pub(crate) expression_terminals: Option<Vec<[f64; 2]>>,
+    /// The capacitor companion currents `state0[ccap]` of the last load (C
+    /// netlist order; `.tran` only — `i(Cn)` is 0 in `.op`).
+    pub(crate) cap_currents: Option<Vec<f64>>,
+    /// The current-source function values `f(t)` of the last load (I
+    /// netlist order; `.tran` only — `i(In)` is the plain value in `.op`).
+    pub(crate) src_cur_values: Option<Vec<f64>>,
 }
 
 /// Result of a simulation.
@@ -22,17 +59,24 @@ pub struct Waveform {
 pub struct SimulationResult {
     /// The `.title` text, if present.
     pub title: Option<String>,
+    /// Shared time axis: one entry per accepted timepoint, in time order.
+    /// `.op`: `[0.0]`. `.tran`: the dumped timepoints — including t = 0
+    /// without `uic`, excluding it with `uic` — gated by `Tstart`
+    /// (`netlist-subset.md`, "S3 — output"). Every waveform's `points`
+    /// has the same length.
+    pub times: Vec<f64>,
     /// Node voltages first (first-appearance order, including `v(0)` = 0),
     /// then device currents (netlist order).
     pub waveforms: Vec<Waveform>,
-    /// Warnings; empty in the linear path, from the nonlinear solver:
-    /// diode `m <= 0`, BJT
-    /// `is <= 0`, JFET `fc > 0.95` (clamp).
+    /// Warnings (warn-and-continue diagnostics): a diode instance
+    /// `m <= 0`, a BJT model `is <= 0`, a JFET `fc > 0.95` (clamp); in
+    /// `.tran` additionally the unknown-`.ic` node, `maxord` clamps and
+    /// the PWL/SFFM/AM source warnings.
     pub warnings: Vec<String>,
 }
 
-/// Simulate a netlist (linear `.op` direct path; diodes, BJTs,
-/// JFETs and switches via the nonlinear solver).
+/// Simulate a netlist (`.op` or `.tran`; the linear `.op` direct path,
+/// diodes, BJTs, JFETs and switches via the nonlinear solver).
 pub fn simulate(input: &str) -> Result<SimulationResult> {
     let circuit = parser::parse(input)?;
     solve(&circuit)
@@ -54,7 +98,7 @@ pub fn simulate_collect(input: &str) -> std::result::Result<SimulationResult, Ve
 /// the `.op`/reference checks, the solve (linear direct or nonlinear), and
 /// the waveform report. Crate-visible for the bench harness.
 pub(crate) fn solve(circuit: &Circuit) -> Result<SimulationResult> {
-    if !circuit.has_op {
+    if !circuit.has_op && circuit.tran.is_none() {
         return Err(Error::new(
             "no analysis specified — only '.op' is supported",
         ));
@@ -63,24 +107,26 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<SimulationResult> {
         return Err(Error::new("circuit has no reference node '0' (or 'gnd')"));
     }
 
+    // The `.tran` analysis (D5: one analysis per netlist, so `.op` is
+    // absent whenever `.tran` is present). The driver solves the time
+    // axis; the report consumes the per-timepoint snapshots.
+    if circuit.tran.is_some() {
+        let sol = nonlinear::run(circuit)?;
+        let xs: Vec<&[f64]> = sol.snapshots.iter().map(|s| s.x.as_slice()).collect();
+        let points: Vec<&PointData> = sol.snapshots.iter().map(|s| &s.point).collect();
+        return Ok(SimulationResult {
+            title: circuit.title.clone(),
+            times: sol.times,
+            waveforms: build_waves(circuit, &sol.node_names, &xs, &points),
+            warnings: sol.warnings,
+        });
+    }
+
     // Any diode, BJT, JFET or switch routes to the nonlinear solver;
     // expression sources route there too (they need the Newton
     // iteration); a nonlinear-device-free circuit keeps the exact
     // one-step linear direct path.
-    let (
-        node_names,
-        x,
-        diode_currents,
-        bjt_currents,
-        jfet_currents,
-        switch_currents,
-        expression_currents,
-        diode_terminals,
-        bjt_terminals,
-        jfet_terminals,
-        expression_terminals,
-        solver_warnings,
-    ) = if circuit.devices.iter().any(|d| {
+    let (node_names, x, point, solver_warnings) = if circuit.devices.iter().any(|d| {
         matches!(
             d,
             Device::Diode(_)
@@ -91,38 +137,53 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<SimulationResult> {
         )
     }) {
         let sol = nonlinear::solve(circuit)?;
-        (
-            sol.node_names,
-            sol.x,
-            Some(sol.diode_currents),
-            Some(sol.bjt_currents),
-            Some(sol.jfet_currents),
-            Some(sol.switch_currents),
-            Some(sol.expression_currents),
-            Some(sol.diode_terminals),
-            Some(sol.bjt_terminals),
-            Some(sol.jfet_terminals),
-            Some(sol.expression_terminals),
-            sol.warnings,
-        )
+        let point = PointData {
+            diode_currents: Some(sol.diode_currents),
+            bjt_currents: Some(sol.bjt_currents),
+            jfet_currents: Some(sol.jfet_currents),
+            switch_currents: Some(sol.switch_currents),
+            expression_currents: Some(sol.expression_currents),
+            diode_terminals: Some(sol.diode_terminals),
+            bjt_terminals: Some(sol.bjt_terminals),
+            jfet_terminals: Some(sol.jfet_terminals),
+            expression_terminals: Some(sol.expression_terminals),
+            // The `.op` report computes `i(Cn)` and `i(In)` in closed
+            // form (0 and the plain value), so these payloads stay `None`.
+            cap_currents: None,
+            src_cur_values: None,
+        };
+        (sol.node_names, sol.x, point, sol.warnings)
     } else {
         let sys = mna::assemble(circuit);
         let x = lu::solve(sys.a, sys.b, circuit.options.pivtol)?;
-        (
-            sys.node_names,
-            x,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Vec::new(),
-        )
+        (sys.node_names, x, PointData::default(), Vec::new())
     };
+
+    let waves = build_waves(circuit, &node_names, &[x.as_slice()], &[&point]);
+    let mut warnings = circuit.warnings.clone();
+    warnings.extend(solver_warnings);
+    Ok(SimulationResult {
+        title: circuit.title.clone(),
+        times: vec![0.0],
+        waveforms: waves,
+        warnings,
+    })
+}
+
+/// Build all waveforms over the shared time axis (the report body, shared
+/// by the `.op` and the `.tran` path): `v(<node>)` in first-appearance
+/// order (including `v(0)`), then device currents in netlist order, then
+/// the subcircuit pin currents (R17). `.op` passes a single timepoint
+/// (`xs`/`points` of length 1); `.tran` passes the accepted timepoints —
+/// `xs[t]` the dumped solution (`rhs_old` of the accepted step), `points[t]`
+/// the per-snapshot report payload.
+fn build_waves(
+    circuit: &Circuit,
+    node_names: &[String],
+    xs: &[&[f64]],
+    points: &[&PointData],
+) -> Vec<Waveform> {
+    let nt = xs.len();
 
     // All nodes in first-appearance order (over all device terminals),
     // ground included and reported as `0` (docs: "v(<node>) ... including
@@ -146,31 +207,44 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<SimulationResult> {
         .enumerate()
         .map(|(i, n)| (n.as_str(), i))
         .collect();
-    let v_of = |name: &str| -> f64 {
+    let node_v = |t: usize, n: &NodeRef| -> f64 {
+        match n {
+            NodeRef::Ground => 0.0,
+            NodeRef::Named(name) => xs[t][name_idx[name.as_str()]],
+        }
+    };
+    // The reported node voltage by name (`v(0)` = 0; the reference has no
+    // MNA row).
+    let name_v = |t: usize, name: &str| -> f64 {
         if name == "0" {
             return 0.0;
         }
-        x[name_idx[name]]
+        xs[t][name_idx[name]]
     };
 
     let mut waves = Vec::new();
     for name in &all_nodes {
         waves.push(Waveform {
             name: format!("v({name})"),
-            points: vec![v_of(name)],
+            points: (0..nt).map(|t| name_v(t, name)).collect(),
         });
     }
 
     // Device currents (netlist order). Diodes report the solver's `cd`,
     // BJTs `m·cc`, switches `g·(v(n+) − v(n−))`, expression sources
-    // their `expression_currents` entry. The branch-current slots (L/V, the
-    // `H`/`E` controlled voltage sources and the `E`-expression
-    // sources, netlist order) are counted from the end of the solution:
-    // branch rows are the last rows in both the linear and the nonlinear
-    // full-system layout (prime nodes, when present, sit between the node
-    // rows and the branch rows).
+    // their `expression_currents` entry; in `.tran` the capacitors the
+    // companion current `state0[ccap]` of the last load and the current
+    // sources the source-function value `f(t)` of the last load (the
+    // `.op` closed forms — 0 and the plain value — are the `None`
+    // fallbacks). The branch-current slots (L/V, the `H`/`E` controlled
+    // voltage sources and the `E`-expression sources, netlist order) are
+    // counted from the end of the solution: branch rows are the last rows
+    // in both the linear and the nonlinear full-system layout (prime
+    // nodes, when present, sit between the node rows and the branch
+    // rows).
     let n_branches = circuit.devices.iter().filter(|d| d.has_branch()).count();
-    let mut slot = x.len() - n_branches;
+    let x_len = xs.first().map_or(0, |x| x.len());
+    let mut slot = x_len.saturating_sub(n_branches);
     let mut slot_of: Vec<Option<usize>> = Vec::with_capacity(circuit.devices.len());
     for d in &circuit.devices {
         if d.has_branch() {
@@ -180,114 +254,133 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<SimulationResult> {
             slot_of.push(None);
         }
     }
-    let branch = |i: usize| -> f64 {
-        slot_of
-            .get(i)
-            .and_then(Option::as_ref)
-            .and_then(|&s| x.get(s))
+    // The per-kind report indices (netlist order), precomputed once: each
+    // device carries its index into the payload of its kind.
+    let mut dio_of = Vec::with_capacity(circuit.devices.len());
+    let mut bjt_of = Vec::with_capacity(circuit.devices.len());
+    let mut jf_of = Vec::with_capacity(circuit.devices.len());
+    let mut sw_of = Vec::with_capacity(circuit.devices.len());
+    let mut expr_of = Vec::with_capacity(circuit.devices.len());
+    let mut cap_of = Vec::with_capacity(circuit.devices.len());
+    let mut src_of = Vec::with_capacity(circuit.devices.len());
+    let mut dio = 0usize;
+    let mut bjt = 0usize;
+    let mut jf = 0usize;
+    let mut sw = 0usize;
+    let mut expr = 0usize;
+    let mut cap = 0usize;
+    let mut src = 0usize;
+    for d in &circuit.devices {
+        dio_of.push(dio);
+        bjt_of.push(bjt);
+        jf_of.push(jf);
+        sw_of.push(sw);
+        expr_of.push(expr);
+        cap_of.push(cap);
+        src_of.push(src);
+        match d {
+            Device::Diode(_) => dio += 1,
+            Device::Bjt(_) => bjt += 1,
+            Device::Jfet(_) => jf += 1,
+            Device::Switch(_) => sw += 1,
+            Device::Expression(_) => expr += 1,
+            Device::Lin(el) => match el.kind {
+                ElementKind::C => cap += 1,
+                ElementKind::I => src += 1,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    let branch = |di: usize, t: usize| -> f64 {
+        slot_of[di]
+            .and_then(|s| xs[t].get(s))
             .copied()
             .unwrap_or(0.0)
     };
-    let mut dio_idx = 0usize;
-    let mut bjt_idx = 0usize;
-    let mut jf_idx = 0usize;
-    let mut sw_idx = 0usize;
-    let mut expression_idx = 0usize;
-    for (di, d) in circuit.devices.iter().enumerate() {
-        let value = match d {
-            Device::Lin(el) => {
-                let i = |n: &NodeRef| -> f64 {
-                    match n {
-                        NodeRef::Ground => 0.0,
-                        NodeRef::Named(name) => x[name_idx[name.as_str()]],
-                    }
-                };
-                match el.kind {
-                    ElementKind::R => (i(&el.node_a) - i(&el.node_b)) / el.value,
-                    ElementKind::C => 0.0, // open circuit in .op
-                    ElementKind::L | ElementKind::V => {
-                        // Branch current is a free unknown; positive a->b.
-                        branch(di)
-                    }
-                    ElementKind::I => el.value,
+    // The reported device current at timepoint `t` (the `.op` closed forms
+    // and the `.tran` report values; see `netlist-subset.md`).
+    let dev_value = |di: usize, t: usize| -> f64 {
+        match &circuit.devices[di] {
+            Device::Lin(el) => match el.kind {
+                ElementKind::R => (node_v(t, &el.node_a) - node_v(t, &el.node_b)) / el.value,
+                ElementKind::C => points[t]
+                    .cap_currents
+                    .as_ref()
+                    .and_then(|c| c.get(cap_of[di]))
+                    .copied()
+                    .unwrap_or(0.0),
+                ElementKind::L | ElementKind::V => {
+                    // Branch current is a free unknown; positive a->b.
+                    branch(di, t)
                 }
-            }
+                ElementKind::I => points[t]
+                    .src_cur_values
+                    .as_ref()
+                    .and_then(|c| c.get(src_of[di]))
+                    .copied()
+                    .unwrap_or(el.value),
+            },
             Device::Cvcs(_) | Device::Vvcs(_) => {
                 // The controlled voltage-source branch current; positive
                 // n+ -> n- (see `netlist-subset.md`).
-                branch(di)
+                branch(di, t)
             }
             Device::Vccs(g) => {
                 // i = gain*(v(cp) - v(cn)) (vccsload.c:34-37).
-                let cp = match &g.node_ctrl_pos {
-                    NodeRef::Ground => 0.0,
-                    NodeRef::Named(name) => x[name_idx[name.as_str()]],
-                };
-                let cn = match &g.node_ctrl_neg {
-                    NodeRef::Ground => 0.0,
-                    NodeRef::Named(name) => x[name_idx[name.as_str()]],
-                };
-                g.gain * (cp - cn)
+                g.gain * (node_v(t, &g.node_ctrl_pos) - node_v(t, &g.node_ctrl_neg))
             }
             Device::Cccs(f) => {
                 // i = gain*i(cbr) (cccsload.c:35-36).
-                f.gain * branch(f.control_idx)
+                f.gain * branch(f.control_idx, t)
             }
-            Device::Diode(_) => {
-                let v = diode_currents
-                    .as_ref()
-                    .and_then(|c| c.get(dio_idx))
-                    .copied()
-                    .unwrap_or(0.0);
-                dio_idx += 1;
-                v
-            }
-            Device::Bjt(_) => {
-                let v = bjt_currents
-                    .as_ref()
-                    .and_then(|c| c.get(bjt_idx))
-                    .copied()
-                    .unwrap_or(0.0);
-                bjt_idx += 1;
-                v
-            }
-            Device::Jfet(_) => {
-                let v = jfet_currents
-                    .as_ref()
-                    .and_then(|c| c.get(jf_idx))
-                    .copied()
-                    .unwrap_or(0.0);
-                jf_idx += 1;
-                v
-            }
-            Device::Switch(_) => {
-                let v = switch_currents
-                    .as_ref()
-                    .and_then(|c| c.get(sw_idx))
-                    .copied()
-                    .unwrap_or(0.0);
-                sw_idx += 1;
-                v
-            }
+            Device::Diode(_) => points[t]
+                .diode_currents
+                .as_ref()
+                .and_then(|c| c.get(dio_of[di]))
+                .copied()
+                .unwrap_or(0.0),
+            Device::Bjt(_) => points[t]
+                .bjt_currents
+                .as_ref()
+                .and_then(|c| c.get(bjt_of[di]))
+                .copied()
+                .unwrap_or(0.0),
+            Device::Jfet(_) => points[t]
+                .jfet_currents
+                .as_ref()
+                .and_then(|c| c.get(jf_of[di]))
+                .copied()
+                .unwrap_or(0.0),
+            Device::Switch(_) => points[t]
+                .switch_currents
+                .as_ref()
+                .and_then(|c| c.get(sw_of[di]))
+                .copied()
+                .unwrap_or(0.0),
             Device::Expression(_) => {
                 // E sources report the branch current (positive
                 // n+ → n−), G sources the expression value — both taken
-                // from the final solution (`expression_currents`).
-                let v = expression_currents
+                // from the solution of the timepoint.
+                points[t]
+                    .expression_currents
                     .as_ref()
-                    .and_then(|c| c.get(expression_idx))
+                    .and_then(|c| c.get(expr_of[di]))
                     .copied()
-                    .unwrap_or(0.0);
-                expression_idx += 1;
-                v
+                    .unwrap_or(0.0)
             }
-            // A `K` mutual inductance has no terminals and no branch
-            // current — no `i(K…)` waveform (C: K devices are not probeable).
-            Device::Mutual(_) => continue,
-        };
+            Device::Mutual(_) => 0.0,
+        }
+    };
+    for (di, d) in circuit.devices.iter().enumerate() {
+        // A `K` mutual inductance has no terminals and no branch
+        // current — no `i(K…)` waveform (C: K devices are not probeable).
+        if matches!(d, Device::Mutual(_)) {
+            continue;
+        }
         waves.push(Waveform {
             name: format!("i({})", d.name()),
-            points: vec![value],
+            points: (0..nt).map(|t| dev_value(di, t)).collect(),
         });
     }
 
@@ -299,112 +392,99 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<SimulationResult> {
     // semantics).
     if !circuit.instances.is_empty() {
         // The terminal current per device (in `terminals()` order), the
-        // current flowing **into** the device; nonlinear devices read the
-        // solver's re-stamped terminal currents (nonlinear devices), the rest are closed
-        // forms of the final solution.
-        let mut term_of: Vec<Vec<f64>> = Vec::with_capacity(circuit.devices.len());
-        let mut dio_t = 0usize;
-        let mut bjt_t = 0usize;
-        let mut jf_t = 0usize;
-        let mut sw_t = 0usize;
-        let mut expr_t = 0usize;
-        for (di, d) in circuit.devices.iter().enumerate() {
-            let t = match d {
-                Device::Lin(el) => {
-                    let v = |n: &NodeRef| -> f64 {
-                        match n {
-                            NodeRef::Ground => 0.0,
-                            NodeRef::Named(name) => x[name_idx[name.as_str()]],
-                        }
-                    };
-                    match el.kind {
-                        ElementKind::R => {
-                            let i = (v(&el.node_a) - v(&el.node_b)) / el.value;
-                            vec![i, -i]
-                        }
-                        ElementKind::C => vec![0.0, 0.0], // open in `.op`
-                        ElementKind::L | ElementKind::V => {
-                            let i = branch(di);
-                            vec![i, -i]
-                        }
-                        ElementKind::I => vec![-el.value, el.value],
+        // current flowing **into** the device at timepoint `t`; nonlinear
+        // devices read the re-stamped terminal currents of the snapshot,
+        // the rest are closed forms of that timepoint's solution.
+        let dev_terminals = |di: usize, t: usize| -> Vec<f64> {
+            match &circuit.devices[di] {
+                Device::Lin(el) => match el.kind {
+                    ElementKind::R => {
+                        let i = (node_v(t, &el.node_a) - node_v(t, &el.node_b)) / el.value;
+                        vec![i, -i]
                     }
-                }
-                Device::Diode(_) => {
-                    let t = diode_terminals
-                        .as_ref()
-                        .and_then(|c| c.get(dio_t))
-                        .copied()
-                        .unwrap_or([0.0; 2]);
-                    dio_t += 1;
-                    t.to_vec()
-                }
-                Device::Bjt(_) => {
-                    let t = bjt_terminals
-                        .as_ref()
-                        .and_then(|c| c.get(bjt_t))
-                        .copied()
-                        .unwrap_or([0.0; 4]);
-                    bjt_t += 1;
-                    t.to_vec()
-                }
-                Device::Jfet(_) => {
-                    let t = jfet_terminals
-                        .as_ref()
-                        .and_then(|c| c.get(jf_t))
-                        .copied()
-                        .unwrap_or([0.0; 3]);
-                    jf_t += 1;
-                    t.to_vec()
-                }
+                    ElementKind::C => {
+                        // `.op`: open (0); `.tran`: the companion current
+                        // (into the positive terminal), both signs.
+                        let i = points[t]
+                            .cap_currents
+                            .as_ref()
+                            .and_then(|c| c.get(cap_of[di]))
+                            .copied()
+                            .unwrap_or(0.0);
+                        vec![i, -i]
+                    }
+                    ElementKind::L | ElementKind::V => {
+                        let i = branch(di, t);
+                        vec![i, -i]
+                    }
+                    ElementKind::I => {
+                        let i = points[t]
+                            .src_cur_values
+                            .as_ref()
+                            .and_then(|c| c.get(src_of[di]))
+                            .copied()
+                            .unwrap_or(el.value);
+                        vec![-i, i]
+                    }
+                },
+                Device::Diode(_) => points[t]
+                    .diode_terminals
+                    .as_ref()
+                    .and_then(|c| c.get(dio_of[di]))
+                    .copied()
+                    .unwrap_or([0.0; 2])
+                    .to_vec(),
+                Device::Bjt(_) => points[t]
+                    .bjt_terminals
+                    .as_ref()
+                    .and_then(|c| c.get(bjt_of[di]))
+                    .copied()
+                    .unwrap_or([0.0; 4])
+                    .to_vec(),
+                Device::Jfet(_) => points[t]
+                    .jfet_terminals
+                    .as_ref()
+                    .and_then(|c| c.get(jf_of[di]))
+                    .copied()
+                    .unwrap_or([0.0; 3])
+                    .to_vec(),
                 Device::Switch(_) => {
                     // The control terminals are never stamped: 0.
-                    let i = switch_currents
+                    let i = points[t]
+                        .switch_currents
                         .as_ref()
-                        .and_then(|c| c.get(sw_t))
+                        .and_then(|c| c.get(sw_of[di]))
                         .copied()
                         .unwrap_or(0.0);
-                    sw_t += 1;
                     vec![i, -i, 0.0, 0.0]
                 }
                 Device::Cvcs(_) => {
-                    let i = branch(di);
+                    let i = branch(di, t);
                     vec![i, -i]
                 }
                 Device::Vvcs(_) => {
-                    let i = branch(di);
+                    let i = branch(di, t);
                     vec![i, -i, 0.0, 0.0]
                 }
                 Device::Vccs(g) => {
-                    let cp = match &g.node_ctrl_pos {
-                        NodeRef::Ground => 0.0,
-                        NodeRef::Named(name) => x[name_idx[name.as_str()]],
-                    };
-                    let cn = match &g.node_ctrl_neg {
-                        NodeRef::Ground => 0.0,
-                        NodeRef::Named(name) => x[name_idx[name.as_str()]],
-                    };
-                    let i = g.gain * (cp - cn);
+                    let i = g.gain * (node_v(t, &g.node_ctrl_pos) - node_v(t, &g.node_ctrl_neg));
                     vec![i, -i, 0.0, 0.0]
                 }
                 Device::Cccs(f) => {
-                    let i = f.gain * branch(f.control_idx);
+                    let i = f.gain * branch(f.control_idx, t);
                     vec![i, -i]
                 }
-                Device::Expression(_) => {
-                    let t = expression_terminals
-                        .as_ref()
-                        .and_then(|c| c.get(expr_t))
-                        .copied()
-                        .unwrap_or([0.0; 2]);
-                    expr_t += 1;
-                    t.to_vec()
-                }
+                Device::Expression(_) => points[t]
+                    .expression_terminals
+                    .as_ref()
+                    .and_then(|c| c.get(expr_of[di]))
+                    .copied()
+                    .unwrap_or([0.0; 2])
+                    .to_vec(),
                 // A `K` line has no terminals.
                 Device::Mutual(_) => Vec::new(),
-            };
-            term_of.push(t);
-        }
+            }
+        };
 
         // Net -> (device, terminal) index map, one pass over all device
         // terminals (ground collected separately). The keys are owned:
@@ -430,32 +510,30 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<SimulationResult> {
                     (false, Some(v)) => v.as_slice(),
                     (false, None) => &[],
                 };
-                let mut sum = 0.0;
-                for &(di, j) in list {
-                    // Only this instance's own internal devices contribute;
-                    // their terminal currents at the pin's net are exactly
-                    // what the net delivers into the subcircuit (the name
-                    // test is the documented partition, see
-                    // `netlist-subset.md`).
-                    if internal_to(circuit.devices[di].name(), &inst.chain) {
-                        sum += term_of[di][j];
+                let mut pts = Vec::with_capacity(nt);
+                for t in 0..nt {
+                    let mut sum = 0.0;
+                    for &(di, j) in list {
+                        // Only this instance's own internal devices contribute;
+                        // their terminal currents at the pin's net are exactly
+                        // what the net delivers into the subcircuit (the name
+                        // test is the documented partition, see
+                        // `netlist-subset.md`).
+                        if internal_to(circuit.devices[di].name(), &inst.chain) {
+                            sum += dev_terminals(di, t)[j];
+                        }
                     }
+                    pts.push(sum);
                 }
                 waves.push(Waveform {
                     name: format!("i({}:{})", inst.chain, port + 1),
-                    points: vec![sum],
+                    points: pts,
                 });
             }
         }
     }
 
-    let mut warnings = circuit.warnings.clone();
-    warnings.extend(solver_warnings);
-    Ok(SimulationResult {
-        title: circuit.title.clone(),
-        waveforms: waves,
-        warnings,
-    })
+    waves
 }
 
 /// Whether `name` is a device internal to instance `chain` — the

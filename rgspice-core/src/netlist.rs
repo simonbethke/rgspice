@@ -53,6 +53,11 @@ pub struct Element {
     /// `None` for every other kind. Always finite and >= 0; `Some(0)` is a
     /// no-op. In `.op` the branch row becomes `v(a) - v(b) = rser * i`.
     pub rser: Option<f64>,
+    /// The transient source function (`PULSE`/`SINE`/`EXP`/`PWL`/`SFFM`/
+    /// `AM`) of a `V`/`I` source, if the value spec carried one; `None` for
+    /// every other kind and for plain values. Used only by the `.tran`
+    /// driver (evaluated at the current time); `.op` uses [`Self::value`].
+    pub func: Option<SourceFunc>,
 }
 
 /// A node reference.
@@ -826,4 +831,354 @@ pub struct Circuit {
     /// The expanded `X` instances in expansion order (a nested instance
     /// follows its parent); used for the pin currents.
     pub instances: Vec<Instance>,
+    /// The `.tran` analysis, if declared (`.op` and `.tran` are mutually
+    /// exclusive); `None` for an `.op`-only deck.
+    pub tran: Option<TranSpec>,
+    /// The `.ic` initial-condition pairs `V(<node>) = <value>`, in deck
+    /// order; unknown-node pairs are dropped (with a warning) in the
+    /// post-parse pass. Empty when no `.ic` line is present.
+    pub ics: Vec<(String, f64)>,
+}
+
+/// The `.tran` transient-analysis specification (docs "S3 — grammar and
+/// validation"): `.tran Tstep Tstop [Tstart [Tmax]] [uic]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TranSpec {
+    /// `Tstep` — the printed/output time step; also the C default for some
+    /// source-function parameters. Always > 0 (validated at parse).
+    pub tstep: f64,
+    /// `Tstop` — the final simulation time. Always > 0 (validated).
+    pub tstop: f64,
+    /// `Tstart` — gates output only (points with `time < tstart` are
+    /// computed but not emitted); the simulation always starts at 0.
+    /// Defaults to 0.
+    pub tstart: f64,
+    /// `Tmax` — the maximum step; `<= 0` (the default) derives it from
+    /// `tstep`/`tstop` in the driver. Any value is accepted (no validation).
+    pub tmax: f64,
+    /// `uic` — use initial conditions: skip the t = 0 op dump and seed the
+    /// reactive devices from `.ic`/0 (docs "S3 — first-step history").
+    pub uic: bool,
+    /// The 1-based line number of the `.tran` statement.
+    pub line: u32,
+}
+
+/// A transient source function (`PULSE`/`SINE`/`EXP`/`PWL`/`SFFM`/`AM`)
+/// with its raw parsed arguments, evaluated at the current simulation time
+/// in `.tran` with the C simulation-constant defaults (docs "S3 — source
+/// functions in `.tran`"; C `vsrcload.c`). The standalone `.op` analysis
+/// keeps the separate t = 0, 0-default evaluation (`parser::sources`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourceFunc {
+    /// The function name, upper-cased for matching (`vsrcload.c` cases).
+    func: String,
+    /// The raw arguments in order (`.param`/unit-substituted at parse).
+    args: Vec<f64>,
+}
+
+impl SourceFunc {
+    /// Build a `SourceFunc` from the upper-cased name and raw arguments.
+    pub(crate) fn new(func: String, args: Vec<f64>) -> Self {
+        Self { func, args }
+    }
+
+    /// True for a `PWL` function whose time points are non-increasing: the
+    /// time points are the even-indexed arguments and a time point `<=` the
+    /// previous one is the condition (C `vsrcpar.c:116-122`,
+    /// `isrcpar.c:116-122`). Any other function is never non-increasing.
+    pub(crate) fn pwl_nonincreasing(&self) -> bool {
+        if self.func != "PWL" {
+            return false;
+        }
+        // C loops `i < order/2 - 1` comparing `coeffs[2*(i+1)] <= coeffs[2*i]`;
+        // `order >= 2` for PWL, so `order/2 >= 1` and the range is sound.
+        let pairs = self.args.len() / 2;
+        (1..pairs).any(|i| self.args[2 * i] <= self.args[2 * (i - 1)])
+    }
+
+    /// Evaluate at simulation time `t` (`time` in `vsrcload.c`), with
+    /// `tstep`/`tstop` the `.tran` Tstep/Tstop (the C `CKTstep`/
+    /// `CKTfinalTime` defaults). `name` is the device name (the MDI-clamp
+    /// warnings); any warning is pushed to `warnings`. Every formula is
+    /// C-verified (`vsrcload.c:97-378`); the per-function defaults are the
+    /// simulation constants, not the 0-defaults of the `.op` t = 0 path.
+    pub(crate) fn eval(
+        &self,
+        t: f64,
+        tstep: f64,
+        tstop: f64,
+        name: &str,
+        warnings: &mut Vec<String>,
+    ) -> f64 {
+        let a = |i: usize| self.args.get(i).copied().unwrap_or(0.0);
+        let order = self.args.len();
+        let pi = std::f64::consts::PI;
+        match self.func.as_str() {
+            // vsrcload.c:97-178. The 8th argument is the pulse count N
+            // (non-xs build): N > 0 -> tmax = N*Per, and a time past tmax
+            // holds V1.
+            "PULSE" => {
+                let (v1, v2) = (a(0), a(1));
+                let td = if order > 2 { a(2) } else { 0.0 };
+                let tr = if order > 3 && a(3) > 0.0 { a(3) } else { tstep };
+                let tf = if order > 4 && a(4) > 0.0 { a(4) } else { tstep };
+                let pw = if order == 5 {
+                    0.0
+                } else if order > 5 && a(5) >= 0.0 {
+                    a(5)
+                } else {
+                    tstop
+                };
+                let per = if order > 6 && a(6) > 0.0 { a(6) } else { tstop };
+                let mut time = t - td;
+                let mut tmax = 1e99;
+                let n = if order > 7 { a(7) } else { 0.0 };
+                if n > 0.0 {
+                    tmax = n * per;
+                }
+                if time > tmax {
+                    v1
+                } else {
+                    if time > per {
+                        time -= per * (time / per).floor();
+                    }
+                    if time <= 0.0 || time >= tr + pw + tf {
+                        v1
+                    } else if time >= tr && time <= tr + pw {
+                        v2
+                    } else if time < tr {
+                        v1 + (v2 - v1) * time / tr
+                    } else {
+                        v2 + (v1 - v2) * (time - (tr + pw)) / tf
+                    }
+                }
+            }
+            // vsrcload.c:180-210. F missing or 0 -> 1/tstop.
+            "SIN" | "SINE" => {
+                let phase = (if order > 5 { a(5) } else { 0.0 }).to_radians();
+                let (vo, va) = (a(0), a(1));
+                let freq = if order > 2 && a(2) != 0.0 {
+                    a(2)
+                } else {
+                    1.0 / tstop
+                };
+                let td = if order > 3 { a(3) } else { 0.0 };
+                let theta = if order > 4 { a(4) } else { 0.0 };
+                let time = t - td;
+                if time <= 0.0 {
+                    vo + va * phase.sin()
+                } else {
+                    vo + va * (freq * time * 2.0 * pi + phase).sin() * (-time * theta).exp()
+                }
+            }
+            // vsrcload.c:212-239. Td1/Tau1 missing or 0 -> tstep; Td2 ->
+            // Td1 + tstep; Tau2 -> tstep.
+            "EXP" => {
+                let (v1, v2) = (a(0), a(1));
+                let td1 = if order > 2 && a(2) != 0.0 {
+                    a(2)
+                } else {
+                    tstep
+                };
+                let tau1 = if order > 3 && a(3) != 0.0 {
+                    a(3)
+                } else {
+                    tstep
+                };
+                let td2 = if order > 4 && a(4) != 0.0 {
+                    a(4)
+                } else {
+                    td1 + tstep
+                };
+                let tau2 = if order > 5 && a(5) != 0.0 {
+                    a(5)
+                } else {
+                    tstep
+                };
+                if t <= td1 {
+                    v1
+                } else if t <= td2 {
+                    v1 + (v2 - v1) * (1.0 - (-((t - td1) / tau1)).exp())
+                } else {
+                    v1 + (v2 - v1) * (1.0 - (-((t - td1) / tau1)).exp())
+                        + (v1 - v2) * (1.0 - (-((t - td2) / tau2)).exp())
+                }
+            }
+            // vsrcload.c:241-295. Fc has no zero-check; Mdi defaults to 90;
+            // Fm missing/0 -> 500/tstop. The Mdi clamp warns per occurrence
+            // (docs divergence D4).
+            "SFFM" => {
+                let (vo, va) = (a(0), a(1));
+                let fc = if order > 2 { a(2) } else { 5.0 / tstop };
+                let mut mdi = if order > 3 { a(3) } else { 90.0 };
+                let fm = if order > 4 && a(4) != 0.0 {
+                    a(4)
+                } else {
+                    500.0 / tstop
+                };
+                let td = if order > 5 { a(5) } else { 0.0 };
+                let phasem = (if order > 6 { a(6) } else { 0.0 }).to_radians();
+                let phasec = (if order > 7 { a(7) } else { 0.0 }).to_radians();
+                if mdi > fc / fm {
+                    mdi = fc / fm;
+                    warnings.push(format!("MDI in '{name}' limited to FC/FM"));
+                } else if mdi < 0.0 {
+                    mdi = 0.0;
+                    warnings.push(format!("MDI in '{name}' set to 0"));
+                }
+                let time = t - td;
+                if time <= 0.0 {
+                    0.0
+                } else {
+                    vo + va
+                        * ((2.0 * pi * fc * time + phasec) + mdi * (2.0 * pi * fm * time + phasem))
+                            .sin()
+                }
+            }
+            // vsrcload.c:296-329. Vma defaults to 1; Fm -> 5/tstop; Fc ->
+            // 500/tstop (neither zero-checked).
+            "AM" => {
+                let (vo, vmo) = (a(0), a(1));
+                let vma = if order > 2 { a(2) } else { 1.0 };
+                let fm = if order > 3 { a(3) } else { 5.0 / tstop };
+                let fc = if order > 4 { a(4) } else { 500.0 / tstop };
+                let td = if order > 5 { a(5) } else { 0.0 };
+                let phasem = (if order > 6 { a(6) } else { 0.0 }).to_radians();
+                let phasec = (if order > 7 { a(7) } else { 0.0 }).to_radians();
+                let time = t - td;
+                if time <= 0.0 {
+                    0.0
+                } else {
+                    vo + (vmo + vma * (2.0 * pi * fm * time + phasem).sin())
+                        * (2.0 * pi * fc * time + phasec).sin()
+                }
+            }
+            // vsrcload.c:331-378. No repeat support (docs divergence D2):
+            // past the last breakpoint the value is the last breakpoint
+            // value. `rdelay` is unsupported, so the time is not shifted.
+            "PWL" => {
+                if t <= a(0) {
+                    return a(1);
+                }
+                let end_time = a(order - 2);
+                if t > end_time {
+                    return a(order - 1);
+                }
+                let mut i = 2;
+                while i < order {
+                    if a(i) >= t {
+                        let mut tt = t - a(i - 2);
+                        tt /= a(i) - a(i - 2);
+                        return a(i - 1) + tt * (a(i + 1) - a(i - 1));
+                    }
+                    i += 2;
+                }
+                a(order - 1)
+            }
+            // Unreachable: the name is validated at parse time.
+            _ => 0.0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SourceFunc;
+
+    fn sf(func: &str, args: &[f64]) -> SourceFunc {
+        SourceFunc::new(func.to_string(), args.to_vec())
+    }
+
+    fn approx(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    // tstep/tstop are the `.tran` Tstep/Tstop; the formulas only use them
+    // for the per-function defaults exercised below.
+    const TSTEP: f64 = 1e-6;
+    const TSTOP: f64 = 10e-6;
+
+    #[test]
+    fn source_pulse_levels_and_train() {
+        // PULSE(V1 V2 Td Tr Tf Pw Per): 0->5, Tr=Tf=1, Pw=3, Per=10.
+        let p = sf("PULSE", &[0.0, 5.0, 0.0, 1.0, 1.0, 3.0, 10.0]);
+        let mut w = Vec::new();
+        assert!(approx(p.eval(0.0, TSTEP, TSTOP, "V1", &mut w), 0.0)); // t'<=0 -> V1
+        assert!(approx(p.eval(0.5, TSTEP, TSTOP, "V1", &mut w), 2.5)); // rise 0< t' <Tr
+        assert!(approx(p.eval(2.0, TSTEP, TSTOP, "V1", &mut w), 5.0)); // Tr<=t'<=Tr+Pw -> V2
+        assert!(approx(p.eval(5.0, TSTEP, TSTOP, "V1", &mut w), 0.0)); // t'>=Tr+Pw+Tf -> V1
+        assert!(w.is_empty());
+
+        // 8th arg N=3, Per=2 -> tmax = 6; past tmax holds V1.
+        let n = sf("PULSE", &[0.0, 5.0, 0.0, 1.0, 1.0, 1.0, 2.0, 3.0]);
+        assert!(approx(n.eval(1.5, TSTEP, TSTOP, "V1", &mut w), 5.0)); // first pulse high
+        assert!(approx(n.eval(7.0, TSTEP, TSTOP, "V1", &mut w), 0.0)); // t > tmax -> V1
+    }
+
+    #[test]
+    fn source_sine_quarter_period() {
+        // SINE(Vo Va F): 1 Hz, at t = 0.25 the phase is pi/2 -> Va.
+        let s = sf("SINE", &[0.0, 5.0, 1.0]);
+        let mut w = Vec::new();
+        assert!(approx(s.eval(0.0, TSTEP, TSTOP, "V1", &mut w), 0.0)); // t'<=0 branch
+        assert!(approx(s.eval(0.25, TSTEP, TSTOP, "V1", &mut w), 5.0));
+    }
+
+    #[test]
+    fn source_exp_rise() {
+        // EXP(V1 V2 Td1 Tau1 Td2 Tau2): rise from 0 toward 5 after Td1=1.
+        let e = sf("EXP", &[0.0, 5.0, 1.0, 1.0, 10.0, 1.0]);
+        let mut w = Vec::new();
+        assert!(approx(e.eval(0.5, TSTEP, TSTOP, "V1", &mut w), 0.0)); // t<=Td1 -> V1
+                                                                       // t=2: V1 + (V2-V1)*(1 - exp(-(2-1)/1)) = 5*(1 - e^-1).
+        let expect = 5.0 * (1.0 - (-1.0f64).exp());
+        assert!(approx(e.eval(2.0, TSTEP, TSTOP, "V1", &mut w), expect));
+    }
+
+    #[test]
+    fn source_pwl_interpolation() {
+        // PWL(0 0 2 4): linear 0->4 over [0, 2].
+        let p = sf("PWL", &[0.0, 0.0, 2.0, 4.0]);
+        let mut w = Vec::new();
+        assert!(approx(p.eval(-1.0, TSTEP, TSTOP, "V1", &mut w), 0.0)); // t<=t1 -> v1
+        assert!(approx(p.eval(1.0, TSTEP, TSTOP, "V1", &mut w), 2.0)); // midpoint
+        assert!(approx(p.eval(3.0, TSTEP, TSTOP, "V1", &mut w), 4.0)); // past end -> last
+    }
+
+    #[test]
+    fn source_sffm_mdi_clamp_warnings() {
+        let mut w = Vec::new();
+        // Mdi(5) > Fc/Fm(1/1) -> clamp, warn.
+        let s = sf("SFFM", &[0.0, 1.0, 1.0, 5.0, 1.0]);
+        assert!(approx(s.eval(0.0, TSTEP, TSTOP, "VS1", &mut w), 0.0));
+        assert_eq!(w, vec!["MDI in 'VS1' limited to FC/FM".to_string()]);
+
+        // Mdi < 0 -> 0, warn.
+        let mut w = Vec::new();
+        let s = sf("SFFM", &[0.0, 1.0, 10.0, -5.0, 100.0]);
+        assert!(approx(s.eval(0.0, TSTEP, TSTOP, "VS1", &mut w), 0.0));
+        assert_eq!(w, vec!["MDI in 'VS1' set to 0".to_string()]);
+    }
+
+    #[test]
+    fn source_am_quarter_period() {
+        // AM(Vo Vmo Vma Fm Fc): 100 Hz; at t = 0.0025 (quarter period) both
+        // sines are 1 -> (Vmo + Vma) * 1 = 2.
+        let a = sf("AM", &[0.0, 1.0, 1.0, 100.0, 100.0]);
+        let mut w = Vec::new();
+        assert!(approx(a.eval(0.0, TSTEP, TSTOP, "V1", &mut w), 0.0)); // t'<=0 branch
+        assert!(approx(a.eval(0.0025, TSTEP, TSTOP, "V1", &mut w), 2.0));
+    }
+
+    #[test]
+    fn pwl_nonincreasing_detection() {
+        assert!(!sf("PWL", &[0.0, 0.0, 1.0, 1.0, 2.0, 2.0]).pwl_nonincreasing());
+        assert!(sf("PWL", &[0.0, 0.0, 2.0, 1.0, 1.0, 2.0]).pwl_nonincreasing());
+        // Equal time points count as non-increasing (`<=`).
+        assert!(sf("PWL", &[0.0, 0.0, 1.0, 1.0, 1.0, 2.0]).pwl_nonincreasing());
+        // A single point cannot be non-increasing.
+        assert!(!sf("PWL", &[0.0, 0.0]).pwl_nonincreasing());
+        // Non-PWL functions are never non-increasing.
+        assert!(!sf("PULSE", &[0.0, 5.0]).pwl_nonincreasing());
+    }
 }

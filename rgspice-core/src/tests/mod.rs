@@ -12,4 +12,5 @@ mod passive;
 mod sources;
 mod subcircuit;
 mod switch;
+mod tran;
 mod values;

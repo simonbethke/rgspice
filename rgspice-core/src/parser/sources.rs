@@ -1,4 +1,5 @@
 use crate::error::{Error, Result};
+use crate::netlist::SourceFunc;
 
 use super::ParamContext;
 
@@ -190,12 +191,15 @@ fn spec_source_func(p: &[String], param_ctx: &ParamContext, line: u32) -> Result
     })
 }
 
-/// Evaluate a transient source function at **t = 0** (C `vsrcload.c:91-377`
-/// with `time = 0` from lines 85-86), using the t = 0 divergence defaults
-/// recorded in docs "Functional sources (t=0 evaluation)". `token` is the
-/// regrouped token `NAME(arg arg ...)`; argument tokens follow the normal
-/// value rules (`.param`/`{param}` substitution).
-fn eval_source_function(token: &str, param_ctx: &ParamContext, line: u32) -> Result<f64> {
+/// Parse a functional-source token `NAME(arg arg ...)` into its upper-cased
+/// name and raw arguments (`.param`/unit-substituted), validating the name
+/// and the minimum argument count (C `vsrcpar.c:85-184`). Shared by the
+/// `.op` t = 0 evaluation and the `.tran` `SourceFunc`, so both agree.
+fn parse_func_token(
+    token: &str,
+    param_ctx: &ParamContext,
+    line: u32,
+) -> Result<(String, Vec<f64>)> {
     let open = token.find('(').unwrap_or(token.len());
     let name = &token[..open];
     let upper = name.to_ascii_uppercase();
@@ -220,6 +224,36 @@ fn eval_source_function(token: &str, param_ctx: &ParamContext, line: u32) -> Res
             line,
         ));
     }
+    Ok((upper, args))
+}
+
+/// Extract the `.tran` source function of a source value spec (docs "S3 —
+/// source functions in `.tran`"): the functional token's raw arguments, for
+/// the driver to evaluate at the current time. `None` for a non-functional
+/// spec (a plain/`DC` value, which is constant in `.tran`). Reuses the
+/// parse-time grouping and token parsing, so it agrees with `spec_source`.
+pub(crate) fn extract_source_func(
+    p: &[String],
+    param_ctx: &ParamContext,
+    line: u32,
+) -> Result<Option<SourceFunc>> {
+    let p = group_source_parens(p, line)?;
+    for t in &p {
+        if is_func(t) {
+            let (upper, args) = parse_func_token(t, param_ctx, line)?;
+            return Ok(Some(SourceFunc::new(upper, args)));
+        }
+    }
+    Ok(None)
+}
+
+/// Evaluate a transient source function at **t = 0** (C `vsrcload.c:91-377`
+/// with `time = 0` from lines 85-86), using the t = 0 divergence defaults
+/// recorded in docs "Functional sources (t=0 evaluation)". `token` is the
+/// regrouped token `NAME(arg arg ...)`; argument tokens follow the normal
+/// value rules (`.param`/`{param}` substitution).
+fn eval_source_function(token: &str, param_ctx: &ParamContext, line: u32) -> Result<f64> {
+    let (upper, args) = parse_func_token(token, param_ctx, line)?;
     // `a(i)`: coefficient i, 0 when missing — the C defaults C derives from
     // simulation constants are recorded as divergences in the docs.
     let a = |i: usize| args.get(i).copied().unwrap_or(0.0);
@@ -319,7 +353,14 @@ fn eval_source_function(token: &str, param_ctx: &ParamContext, line: u32) -> Res
             // segment; fall back to the last value rather than panic.
             Ok(a(args.len() - 1))
         }
-        // Unreachable: the `known` guard above excludes any other name.
-        _ => Err(Error::at(format!("unknown source function '{name}'"), line)),
+        // Unreachable: `parse_func_token` validates the name and every
+        // valid name is matched above.
+        _ => {
+            let open = token.find('(').unwrap_or(token.len());
+            Err(Error::at(
+                format!("unknown source function '{}'", &token[..open]),
+                line,
+            ))
+        }
     }
 }

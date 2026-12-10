@@ -23,9 +23,11 @@ pub struct Options {
     pub abstol: f64,
     /// Node-voltage tolerance, default 1e-6; stored.
     pub vntol: f64,
-    /// Charge tolerance, default 1e-14; stored, unused so far.
+    /// Charge tolerance, default 1e-14; used by the truncation control of
+    /// the `.tran` step size.
     pub chgtol: f64,
-    /// Transient tolerance, default 7.0; stored, unused so far.
+    /// Transient tolerance, default 7.0; overestimation factor of the
+    /// truncation control of the `.tran` step size.
     pub trtol: f64,
     /// Gmin (S), default 1e-12; stored for the nonlinear solver.
     pub gmin: f64,
@@ -42,6 +44,13 @@ pub struct Options {
     /// Iteration limit of the ladder `NIiter` calls (`dcTrcvMaxIter`),
     /// default 100; used by the nonlinear convergence ladders.
     pub itl2: i32,
+    /// Transient Newton iteration limit (`tranMaxIter`), default 100;
+    /// used by the `.tran` step solve.
+    pub itl4: i32,
+    /// Maximum integration order (`maxord`), default 2; clamped to [1, 6]
+    /// with a warning (see `docs/netlist-subset.md`, "S3 — `.options`
+    /// additions").
+    pub max_ord: i32,
     /// Number of source-stepping steps, default 1 (alias key `itl6`);
     /// used by the nonlinear source ladders.
     pub srcsteps: i32,
@@ -74,6 +83,8 @@ impl Default for Options {
             gminfactor: 10.0,
             itl1: 100,
             itl2: 100,
+            itl4: 100,
+            max_ord: 2,
             srcsteps: 1,
             noopiter: false,
             pivtol: 1e-13,
@@ -125,12 +136,15 @@ fn parse_int_key(key: &str, raw: &str, resolved: Option<f64>, line: u32) -> Resu
 /// Apply one `.options` line (tokens after the keyword) to `opts`.
 ///
 /// Keys are case-insensitive; unknown keys are rejected (mirrors ngspice).
-/// `params` is the `.param` table for bare-name value substitution.
+/// `params` is the `.param` table for bare-name value substitution;
+/// `warnings` receives the `maxord` clamp notices (see
+/// `docs/netlist-subset.md`, "S3 — `.options` additions").
 pub fn apply_opts(
     tokens: &[String],
     opts: &mut Options,
     line: u32,
     params: &HashMap<String, f64>,
+    warnings: &mut Vec<String>,
 ) -> Result<()> {
     for token in tokens {
         let Some(eq) = token.find('=') else {
@@ -171,6 +185,20 @@ pub fn apply_opts(
             "gminfactor" => opts.gminfactor = parse_real_key(key, raw, resolved, line)?,
             "itl1" => opts.itl1 = parse_int_key(key, raw, resolved, line)?,
             "itl2" => opts.itl2 = parse_int_key(key, raw, resolved, line)?,
+            "itl4" => opts.itl4 = parse_int_key(key, raw, resolved, line)?,
+            "maxord" => {
+                let v = parse_int_key(key, raw, resolved, line)?;
+                // Clamp to [1, 6] with a warning (cktsopt.c:123-133).
+                if v < 1 {
+                    warnings.push("option 'maxord' < 1 not allowed — set to 1".to_string());
+                    opts.max_ord = 1;
+                } else if v > 6 {
+                    warnings.push("option 'maxord' > 6 not allowed — set to 6".to_string());
+                    opts.max_ord = 6;
+                } else {
+                    opts.max_ord = v;
+                }
+            }
             "srcsteps" | "itl6" => opts.srcsteps = parse_int_key(key, raw, resolved, line)?,
             "noopiter" => {
                 let v = parse_real_key(key, raw, resolved, line)?;
@@ -233,7 +261,7 @@ mod tests {
             "gshunt=1e-9".to_string(),
             "gmin=2e-12".to_string(),
         ];
-        apply_opts(&t, &mut o, 3, &HashMap::new()).unwrap();
+        apply_opts(&t, &mut o, 3, &HashMap::new(), &mut Vec::new()).unwrap();
         assert_eq!(o.temp, 310.5);
         assert_eq!(o.reltol, 1e-4);
         assert_eq!(o.itl1, 50);
@@ -255,14 +283,28 @@ mod tests {
     #[test]
     fn itl6_alias_sets_srcsteps() {
         let mut o = Options::default();
-        apply_opts(&["ITL6=7".to_string()], &mut o, 2, &HashMap::new()).unwrap();
+        apply_opts(
+            &["ITL6=7".to_string()],
+            &mut o,
+            2,
+            &HashMap::new(),
+            &mut Vec::new(),
+        )
+        .unwrap();
         assert_eq!(o.srcsteps, 7);
     }
 
     #[test]
     fn unknown_key_is_error_with_line() {
         let mut o = Options::default();
-        let e = apply_opts(&["bogus=1".to_string()], &mut o, 7, &HashMap::new()).unwrap_err();
+        let e = apply_opts(
+            &["bogus=1".to_string()],
+            &mut o,
+            7,
+            &HashMap::new(),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
         assert_eq!(e.message, "unknown .options key 'bogus'");
         assert_eq!(e.line, Some(7));
     }
@@ -270,7 +312,14 @@ mod tests {
     #[test]
     fn malformed_entry_is_error() {
         let mut o = Options::default();
-        let e = apply_opts(&["noequals".to_string()], &mut o, 7, &HashMap::new()).unwrap_err();
+        let e = apply_opts(
+            &["noequals".to_string()],
+            &mut o,
+            7,
+            &HashMap::new(),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
         assert_eq!(
             e.message,
             "invalid .options entry 'noequals' (expected 'key=value')"
@@ -286,6 +335,7 @@ mod tests {
             &mut o,
             7,
             &HashMap::new(),
+            &mut Vec::new(),
         )
         .unwrap_err();
         assert_eq!(
@@ -298,7 +348,14 @@ mod tests {
     #[test]
     fn non_finite_value_is_error() {
         let mut o = Options::default();
-        let e = apply_opts(&["gmin=infinity".to_string()], &mut o, 7, &HashMap::new()).unwrap_err();
+        let e = apply_opts(
+            &["gmin=infinity".to_string()],
+            &mut o,
+            7,
+            &HashMap::new(),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
         assert_eq!(e.message, "invalid option value 'infinity' for key 'gmin'");
         assert_eq!(e.line, Some(7));
     }
@@ -312,6 +369,7 @@ mod tests {
             &mut o,
             3,
             &p,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(o.pivtol, 5e-14);
@@ -322,8 +380,53 @@ mod tests {
     fn param_non_integer_in_int_key_is_error() {
         let mut o = Options::default();
         let p = params(&[("s", 2.5)]);
-        let e = apply_opts(&["gminsteps=s".to_string()], &mut o, 7, &p).unwrap_err();
+        let e =
+            apply_opts(&["gminsteps=s".to_string()], &mut o, 7, &p, &mut Vec::new()).unwrap_err();
         assert_eq!(e.message, "invalid option value 's' for key 'gminsteps'");
         assert_eq!(e.line, Some(7));
+    }
+
+    #[test]
+    fn itl4_and_maxord_keys() {
+        let mut o = Options::default();
+        let mut w = Vec::new();
+        apply_opts(
+            &["itl4=50".to_string(), "maxord=3".to_string()],
+            &mut o,
+            2,
+            &HashMap::new(),
+            &mut w,
+        )
+        .unwrap();
+        assert_eq!(o.itl4, 50);
+        assert_eq!(o.max_ord, 3);
+        assert!(w.is_empty());
+    }
+
+    #[test]
+    fn maxord_clamped_with_warnings() {
+        let mut o = Options::default();
+        let mut w = Vec::new();
+        apply_opts(
+            &["maxord=0".to_string()],
+            &mut o,
+            2,
+            &HashMap::new(),
+            &mut w,
+        )
+        .unwrap();
+        assert_eq!(o.max_ord, 1);
+        assert_eq!(w, vec!["option 'maxord' < 1 not allowed — set to 1"]);
+        let mut w = Vec::new();
+        apply_opts(
+            &["maxord=9".to_string()],
+            &mut o,
+            2,
+            &HashMap::new(),
+            &mut w,
+        )
+        .unwrap();
+        assert_eq!(o.max_ord, 6);
+        assert_eq!(w, vec!["option 'maxord' > 6 not allowed — set to 6"]);
     }
 }

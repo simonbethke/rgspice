@@ -64,7 +64,7 @@ as the code landing).
 | --- | --- | --- | --- |
 | **S1** | Linear `.op`: elements R, C, L, V, I; `.options` subset; dense-LU solve; exact linear result; structured output | `resload.c`, `capload.c`, `indload.c`, `vsrcload.c`, `isrcload.c`, `cktop.c`, `niiter.c` | done |
 | **S2** | Nonlinear `.op`: diode level 1, BJT level 1 (npn/pnp), voltage-controlled switch — proves Newton + gmin/source stepping (order from `cktop.c`: Newton → gmin → source-stepping, `niiter.c`) | `dioload.c`/`diotemp.c`, `bjtload.c`/`bjttemp.c`, `swload.c` + `cktop.c` Newton/gmin paths | done |
-| **S3** | `.tran`: trapezoidal (maxord ≤ 2) and backward Euler (maxord 1), auto step control, `.ic` support, `chgtol`/`trtol` live; C/L state integration | `cktran.c`, `trantran.c` (step control), `capload.c`/`indload.c` MODETRAN paths | pending |
+| **S3** | `.tran`: trapezoidal integration (order 2) and backward Euler (= trapezoidal order 1 — ngspice has no separate BE method), auto step control with truncation estimation (`chgtol`/`trtol` live), `.ic` support, source functions at the current time, C/L state integration | `dctran.c` (main loop), `traninit.c`, `transetp.c`, `cktterr.c`/`ckttrunc.c` (truncation), `niinteg.c`/`nicomcof.c` (companion), `capload.c`/`indload.c` MODETRAN paths | done |
 | **S4** | `.dc` sweep (source stepping, `dcop.c`) + MOSFET level 3 (`mos3.c`, `spice2.c`) — the canonical tube-era driver stage | `dcop.c`, `mos3load.c`, `mos3dset.c` | pending |
 | **S5** | Small-signal: `.ac`, `.tf`, `.pz` | `cktac.c`, `cktmeas.c`-adjacent, `cktpzstr.c` | pending |
 | **S6** | `dist/` ships: pack script, `README.md`/`API.md`/`NETLIST.md` (from `docs/dist/`), `examples/basic.mjs`, browser smoke harness | — | pending |
@@ -125,6 +125,14 @@ legacy MOS generations other than level 3. Revisit only on request.
   form with bare-name substitution, pair-separator leniency, error
   ordering of the two-pass design) are listed there under
   "T1a — divergences from C".
+- **S3 (`.tran`)**: the transient kernel follows C (`dctran.c`,
+  `niiter.c`, `niinteg.c`, `cktterr.c`/`ckttrunc.c`, C/L companion
+  loads) per `netlist-subset.md` ("S3 — …"); the deliberate divergences
+  (D1–D9: no nonlinear-device truncation, no PWL repeat, `.tran`
+  parameter strictness, per-occurrence SFFM/AM warnings, one analysis
+  per netlist, PULSE label fix, validate-only `K`, own
+  `Timestep too small` message, deferred source breakpoints) are listed
+  there under "S3 — divergences".
 - **Divergence rule**: any further deliberate divergence from the C
   reference requires a `docs/` entry first (protocol in `AGENTS.md`).
 

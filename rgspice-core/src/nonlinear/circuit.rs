@@ -6,6 +6,7 @@ use super::bjt::{load_bjt, BjtState};
 use super::diode::{load_diode, DiodeState};
 use super::jfet::{load_jfet, JfetState};
 use super::switch::{load_switch, SwitchState};
+use super::tran::TranRun;
 #[cfg(test)]
 use super::BenchCounters;
 use super::{eval_expression, ExpressionState, Phase};
@@ -49,6 +50,9 @@ pub(crate) struct NonlinearCircuit {
     pub(super) rhs: Vec<f64>,
     /// Previous-iteration solution.
     pub(super) rhs_old: Vec<f64>,
+    /// The rhs at the last accepted timepoint (C: `rhs_accepted`): the
+    /// Newton-iterate restore point when a `.tran` step is rejected.
+    pub(super) rhs_accepted: Vec<f64>,
     /// Loaded matrix of the current iteration (base + diode stamps, no
     /// `diagGmin`; added at each factorization attempt).
     pub(super) a: lu::Dense,
@@ -88,6 +92,14 @@ pub(crate) struct NonlinearCircuit {
     pub(super) noopiter: bool,
     /// `iterno` of the last `niiter` call.
     pub(super) iters: i64,
+    /// `.tran` transient state (`tran.rs`); `Some` only while a transient
+    /// run is in flight (the driver takes it back out when the run ends).
+    pub(super) tran: Option<TranRun>,
+    /// Transient pre-tran-op phase (`MODETRANOP`): set by the `.tran`
+    /// driver for the pre-tran `CKTop`, `false` for a plain `.op`.
+    pub(super) tran_op: bool,
+    /// `uic` on the `.tran` line (the `niiter` short-circuit gate).
+    pub(super) uic: bool,
     /// Bench timing breakdown (test builds only).
     #[cfg(test)]
     pub(super) bench: BenchCounters,
@@ -388,6 +400,19 @@ impl NonlinearCircuit {
             }
         }
 
+        // The `.tran` run state (only when the netlist carries `.tran`):
+        // built here because it needs the external-node map and the
+        // full-system branch slots (branch index + prime count).
+        let branch_full: Vec<Option<usize>> = sys
+            .branch_x
+            .iter()
+            .map(|b| b.map(|x| x + n_prime))
+            .collect();
+        let tran = circuit
+            .tran
+            .as_ref()
+            .map(|spec| TranRun::new(circuit, &ext_idx, &branch_full, n_prime, spec));
+
         Ok(Self {
             base_full_a,
             base_full_b,
@@ -403,6 +428,7 @@ impl NonlinearCircuit {
             eval_error: None,
             rhs: vec![0.0; n],
             rhs_old: vec![0.0; n],
+            rhs_accepted: vec![0.0; n],
             a: lu::Dense::zeros(n),
             b: vec![0.0; n],
             phase: Phase::Jct,
@@ -423,6 +449,9 @@ impl NonlinearCircuit {
             src_steps: circuit.options.srcsteps,
             noopiter: circuit.options.noopiter,
             iters: 0,
+            tran,
+            tran_op: false,
+            uic: false,
             #[cfg(test)]
             bench: BenchCounters::default(),
         })
@@ -475,6 +504,15 @@ impl NonlinearCircuit {
         #[cfg(test)]
         let t1 = t0.elapsed().as_nanos();
         self.load_expressions(&rhs_old, &mut a, &mut b);
+        // The `.tran` load hook (`tran.rs`): C/L companion seeds and
+        // stamps, source-time patches, then the `.ic` pinning. A no-op
+        // outside a transient run. Reads the local clones only, so the
+        // borrow of `self.tran` ends before the assignment below.
+        let tran_op = self.tran_op;
+        let src_fact = self.src_fact;
+        if let Some(tr) = &mut self.tran {
+            tr.load_hook(&rhs_old, src_fact, tran_op, &mut a, &mut b);
+        }
         #[cfg(test)]
         {
             let t2 = t0.elapsed().as_nanos();

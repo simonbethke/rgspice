@@ -1,10 +1,11 @@
 # rgspice — netlist contract (S1: linear `.op`; S2: nonlinear `.op`;
-T1a: controlled sources + `.param`; T1b: subcircuits)
+T1a: controlled sources + `.param`; T1b: subcircuits; S3: `.tran`)
 
 This file is the normative spec for what the parser accepts and what the
-solver computes, stage by stage. **The S1, S2, T1a and T1b sections below
-are normative for the current code**; later stages extend them (each stage
-documents what it adds; nothing in an earlier section is silently changed).
+solver computes, stage by stage. **The S1, S2, T1a, T1b and S3 sections
+below are normative for the current code**; later stages extend them (each
+stage documents what it adds; nothing in an earlier section is silently
+changed).
 
 Stage status and overall plan: `porting-plan.md`.
 
@@ -94,7 +95,7 @@ beside) the plain value:
 - **Functions** (names case-insensitive, `vsrc.c:17-23`; at least 2
   arguments each, `vsrcpar.c:86-184` returns `E_BADPARM` below that):
   `SIN`/`SINE(Vo Va F [Td] [Theta] [Phase])`, `PULSE(V1 V2 [Td] [Tr] [Tf]
-  [Pw] [N])`, `EXP(V1 V2 [Td1] [Tau1] [Td2] [Tau2])`, `PWL(t1 v1 t2 v2 …)`,
+  [Pw] [Per] [N])`, `EXP(V1 V2 [Td1] [Tau1] [Td2] [Tau2])`, `PWL(t1 v1 t2 v2 …)`,
   `SFFM(Vo Va Fc Mdi Fm [Td] [Phim] [Phc])`, `AM(Vo Vmo Vma Fm Fc [Td]
   [Phim] [Phc])`. Phases are in **degrees** (C converts to radians,
   `vsrcload.c:190`). Any other name (e.g. `TRNOISE`) is
@@ -102,8 +103,9 @@ beside) the plain value:
 - **Values at t = 0** (C `vsrcload.c`):
   - `SINE`: `time − Td ≤ 0` → `Vo + Va·sin(Phase)` (lines 202-204);
     with a negative `Td` the damped-sine branch applies (lines 205-208).
-  - `PULSE`: `time − Td ≤ 0` → `V1` (lines 164-165). The 7th parameter
-    (pulse count / phase, `newcompat.xs`) is irrelevant at t = 0.
+  - `PULSE`: `time − Td ≤ 0` → `V1` (lines 164-165). The 7th parameter is
+    the period `Per` and the 8th the pulse count `N` (see "S3 — source
+    functions in `.tran`"); both are irrelevant at t = 0.
   - `EXP`: `time ≤ Td1` → `V1` (lines 230-231).
   - `SFFM`: `time − Td ≤ 0` → **0** (lines 284-287).
   - `AM`: `time − Td ≤ 0` → **0** (lines 320-323).
@@ -341,7 +343,7 @@ for whole-netlist/solve errors.
 
 | condition | message (exact) |
 | --- | --- |
-| no `.op` in netlist | `no analysis specified — only '.op' is supported` |
+| no `.op` in netlist | `no analysis specified — only '.op' is supported` (superseded by S3: fires only when **neither** `.op` nor `.tran` is present — see "S3 — grammar and validation") |
 | `.op` / `.title` given twice | `.op given more than once` / `.title given more than once` |
 | `.op` with arguments | `unsupported arguments to '.op' (not yet implemented)` |
 | `.title` without text | `'.title' requires a text argument` |
@@ -2951,3 +2953,485 @@ All in `rgspice-core` (`pin_current_*`), `.op` analyses.
 | 3 | `pin_current_nested_chain` | `.subckt` body instantiating another `.subckt`; outer instance + `.op` | `i(x9.x1:1)` present and finite; nested pin sums to 0 |
 | 4 | `pin_current_dangling_pin_zero` | a subckt pin whose net carries no internal-device terminal (unconnected formal) | that pin's current = 0; other pins unaffected |
 | 5 | `pin_current_existing_waveforms_unchanged` | deck with a subckt + `.op`, compared against the same deck without R17 consumption | the `v(...)`/`i(<name>)` waveforms are identical (names, values, order); pin currents only appended |
+
+## S3 — `.tran` transient analysis
+
+S3 adds the `.tran` analysis (automatic time-step control, trapezoidal
+integration of order 1 and 2), `.ic` initial conditions, time evaluation of
+the source functions, and the C/L companion models. Everything below is
+C-verified against `ngspice-ngspice/` (line references given per fact);
+deliberate divergences are collected in "S3 — divergences". The S1/S2/T1
+sections remain unchanged; the two edits they receive are the S1 error-row
+pointer below and the corrected PULSE argument list in "Functional sources
+(t=0 evaluation)" (a label fix only — the t=0 results are unaffected).
+
+### S3 — grammar and validation
+
+`.tran Tstep Tstop [Tstart [Tmax]] [uic]` (C: `inp2dot.c:417-451`):
+
+- `Tstep`, `Tstop`: required numerics (full value grammar, incl. unit
+  suffixes and `.param` substitution). `Tstart`, `Tmax`: optional,
+  positional, same grammar.
+- `uic`: optional keyword flag (use initial conditions), case-insensitive
+  in rgspice (C requires exactly lowercase `uic`, `inp2dot.c:442` —
+  divergence D3).
+- Validation, in positional order (C processes the line left to right,
+  `inp2dot.c:424-437`; per-parameter checks `transetp.c:24-50`):
+
+| condition | message (exact) | C reference |
+| --- | --- | --- |
+| fewer than two numeric arguments | `'.tran' requires at least two arguments (Tstep Tstop)` | C: `INPgetValue` syntax error (`inp2dot.c:424-427`) |
+| `Tstep <= 0` | `TSTEP is invalid, must be greater than zero.` | `transetp.c:34` |
+| `Tstop <= 0` | `TSTOP is invalid, must be greater than zero.` | `transetp.c:26` |
+| `Tstart >= Tstop` | `TSTART is invalid, must be less than TSTOP.` | `transetp.c:42` |
+| `Tmax` | **no validation** — any value accepted | `transetp.c:48-49` |
+| second `.tran` line | `.tran given more than once` | rgspice scope (C would run both jobs sequentially) |
+| `.op` and `.tran` in the same deck | `'.op' and '.tran' are mutually exclusive (one analysis per netlist)`, at the line of the second analysis | rgspice scope (C runs op first, then tran) |
+| a token that is neither numeric nor `uic` after the numbers | `unknown parameter '<tok>' on '.tran'` | C: warning + ignore (`inp2dot.c:446`) — divergence D3 |
+
+- The S1 error `no analysis specified — only '.op' is supported` applies
+  only when **neither** `.op` nor `.tran` is present; a `.tran` line
+  counts as an analysis.
+- `Tstart` gates **output only** (see "S3 — output"); the simulation
+  always starts at t = 0.
+
+### S3 — `.ic` initial conditions
+
+Grammar (C: `inppas3.c:113-163`):
+
+`.ic V(<node>) = <value> [V(<node2>) = <value2> …]`
+
+- Only the `V(<node>)` form is accepted — anything else (including
+  `I(...)`, which this ngspice version also rejects, `inppas3.c:138-162`)
+  is `invalid '.ic' entry (expected 'V(<node>) = <value>')`.
+- Several `V(x) = v` pairs per line are allowed (loop, `inppas3.c:128`).
+- `<value>`: full value grammar (units, `.param` substitution).
+- Unknown node → warning `IC on non-existent node '<name>', ignored`
+  (C: stderr `Warning : IC on non-existent node - <name>, ignored`,
+  `inppas3.c:144-147`) and the pair is skipped; parsing continues.
+- `.ic` in a deck **without** `.tran` (`.op` only): accepted and
+  **ignored** — C's ic pinning is gated on `MODETRANOP` (`cktload.c:133`),
+  so `.ic` has no effect on a plain `.op`. (`.nodeset` does affect `.op`
+  but is out of scope.)
+
+Semantics (C: `cktdojob.c:193-194` — `do_ic` runs before the tran job;
+`cktic.c:14-84`):
+
+- **Without `uic`**: the pre-tran operating point pins each ic node:
+  `ZeroNoncurRow` success → `rhs = 1e10·ic·srcFact`, `diag += 1e10`;
+  else `rhs = ic·srcFact`, `diag = 1` (`cktload.c:133-160`). `srcFact = 1`
+  (no source scaling in S3). The node voltage equals the `.ic` value in
+  the op solution, and the first tran step seeds the C/L history from that
+  op solution (see "S3 — first-step history").
+- **With `uic`**: the pre-tran op short-circuits (`niiter.c:37-43`: swap
+  rhs/rhsOld, one `CKTload`, return — the matrix is never solved);
+  `CKTic` seeds `rhs = rhsOld = ic` for the ic nodes (`cktic.c:70`).
+  Capacitor initial conditions: `CAPgetic` (via `DEVsetic`, `MODEUIC`
+  only, `cktic.c:74-78`) sets `CAPinitCond = rhs[pos] − rhs[neg]` for
+  capacitors **without** a device `ic=` (`capgetic.c:29`); a device `ic=`
+  wins (`capparam.c:38`). Inductors have **no** `getic`
+  (`indinit.c`: `DEVsetic = NULL`) → under `uic` the inductor current is 0
+  unless a device `ic=` is given.
+- A device `ic=` **without** `uic` is ignored: the op solves normally and
+  the first tran step seeds the history from the op solution.
+- `.ic` + device `ic=` on the same capacitor under `uic`: the device `ic=`
+  wins (CAPgetic skips devices with a given `ic=`).
+- rgspice does **not** accept `ic=` on `R`/`C`/`L` lines (the parser
+  rejects `=`-parameters there), so under `uic` **every** capacitor takes
+  the `CAPgetic` path and **every** inductor starts at 0 A; the
+  device-`ic=` precedence rules above are C context only.
+
+### S3 — `.options` additions
+
+New keys (the existing `chgtol`/`trtol` keys become live):
+
+| key | type | default | meaning | C reference |
+| --- | --- | --- | --- | --- |
+| `itl4` | int | 100 | transient Newton iteration limit (`tranMaxIter`) | `cktinit.c:59` (`devices/`), `cktsopt.c:286` |
+| `maxord` | int | 2 | maximum integration order; clamped to [1, 6] with a warning | `cktinit.c:64`, `cktsopt.c:123-133` |
+| `chgtol` | real | 1e-14 | charge tolerance of the truncation control | `cktinit.c:51`, `cktsopt.c:278` |
+| `trtol` | real | 7 | truncation-error overestimation factor | `cktinit.c:53`, `cktsopt.c:277` |
+
+- maxord clamp warnings (rgspice wording; C: `cktsopt.c:128,132`):
+  `option 'maxord' < 1 not allowed — set to 1` and
+  `option 'maxord' > 6 not allowed — set to 6`, into `warnings`.
+- `xmu` (the trapezoidal coefficient): fixed at **0.5** in S3 (C default,
+  `cktinit.c:66`); the `xmu` option is out of scope.
+- `method` (trap/gear): S3 is **trapezoidal only**; the `method` option
+  and gear integration are out of scope (a later stage).
+- `newtrunc`: always the classic (0) truncation path (`ckttrunc.c:22`);
+  the option is out of scope.
+
+### S3 — source functions in `.tran`
+
+In `.tran`, source functions are evaluated at the current simulation time
+(`vsrcload.c:84-89`: `MODEDC` does not include `MODETRAN`, so
+`time = ckt->CKTtime`):
+
+- In `.tran` the function **always wins** over `DC <v>`: the DC-value
+  branch requires `MODEDCOP | MODEDCTRANCURVE` (`vsrcload.c:75-76`),
+  which tran mode does not set.
+- The pre-tran op (TRANOP) evaluates functions at **t = 0**
+  (`vsrcload.c:85-86`: `MODEDC` includes `MODETRANOP` → `time = 0`), and
+  uses the C simulation-constant defaults below. The standalone `.op`
+  analysis keeps its existing behavior and documented t=0 divergences
+  ("Functional sources (t=0 evaluation)" — unchanged, `.op`-only).
+
+Time evaluation (all verified in `vsrcload.c`; `time` = simulation time,
+coefficients = parsed arguments, `tstep`/`tstop` = `.tran` Tstep/Tstop):
+
+- **PULSE(V1 V2 [Td] [Tr] [Tf] [Pw] [Per] [N])** (`:97-177`) — the 7th
+  argument is the **period Per** (ngspice help `ngspice.txt:1252`), the
+  8th is the pulse count **N** (non-xs build; the C comment at
+  `vsrcload.c:150` calling it the "7th parameter" is stale):
+  - `Td` missing → 0; `Tr`/`Tf` missing or ≤ 0 → `tstep`;
+    `Pw`: missing (exactly 5 args) → 0.0, `< 0` → `tstop`, else Pw;
+    `Per` missing or ≤ 0 → `tstop` (`:130-132`).
+  - `N` (8th arg): missing → 0; `N > 0` → `tmax = N·Per` (`:150-152`);
+    if `time − Td > tmax` → value V1 (the pulse train has ended).
+  - Otherwise `t' = time − Td`; if `t' > Per`: `t' −= Per·floor(t'/Per)`
+    (`:158-162`). Then: `t' ≤ 0` or `t' ≥ Tr+Pw+Tf` → V1;
+    `Tr ≤ t' ≤ Tr+Pw` → V2; `0 < t' < Tr` → `V1 + (V2−V1)·t'/Tr`;
+    else `V2 + (V1−V2)·(t'−Tr−Pw)/Tf` (`:164-175`).
+- **SINE/SINE(Vo Va [F] [Td] [Theta] [Phase])** (`:180-209`):
+  `F` missing or 0 → `1/tstop`; `Td` missing → 0; `Theta` missing → 0;
+  `Phase` in degrees → radians (`:190`). `t' = time − Td`;
+  `t' ≤ 0` → `Vo + Va·sin(Phase)`; else
+  `Vo + Va·sin(2π·F·t' + Phase)·exp(−Theta·t')`.
+- **EXP(V1 V2 [Td1] [Tau1] [Td2] [Tau2])** (`:212-238`):
+  `Td1`/`Tau1` missing or 0 → `tstep`; `Td2` missing or 0 → `Td1 + tstep`;
+  `Tau2` missing or 0 → `tstep`. `time ≤ Td1` → V1;
+  `time ≤ Td2` → `V1 + (V2−V1)(1 − exp(−(time−Td1)/Tau1))`; else that
+  plus `(V1−V2)(1 − exp(−(time−Td2)/Tau2))`.
+- **PWL(t1 v1 t2 v2 …)** (`:331-378`): `time ≤ t1` → v1; past the last
+  breakpoint → the last breakpoint value (repeat `R=`/`TD=` unsupported —
+  divergence D2); else linear interpolation in the bracketing segment
+  (`:364-376`). Non-increasing time points → warning
+  `voltage source '<name>' has non-increasing PWL time points` (`V`) resp.
+  `current source '<name>' has non-increasing PWL time points` (`I`) (C
+  `vsrcpar.c:116-122`, `isrcpar.c:116-122`, parse time).
+- **SFFM(Vo Va [Fc] [Mdi] [Fm] [Td] [Phim] [Phc])** (`:241-294`):
+  `Fc` missing → `5/tstop`; `Mdi` missing → 90.0; `Fm` missing or 0 →
+  `500/tstop`; phases in degrees. `Mdi > Fc/Fm` → clamp to `Fc/Fm`
+  (warning `MDI in '<name>' limited to FC/FM`; C warns once process-wide
+  via a static flag — rgspice warns per occurrence, divergence D4);
+  `Mdi < 0` → 0 (warning `MDI in '<name>' set to 0`). `t' = time − Td`;
+  `t' ≤ 0` → 0; else
+  `Vo + Va·sin(2π·Fc·t' + Phc + Mdi·sin(2π·Fm·t' + Phim))`.
+- **AM(Vo Vmo [Vma] [Fm] [Fc] [Td] [Phim] [Phc])** (`:296-328`):
+  `Vma` missing → 1; `Fm` missing → `5/tstop`; `Fc` missing → `500/tstop`.
+  `t' = time − Td`; `t' ≤ 0` → 0; else
+  `Vo + (Vmo + Vma·sin(2π·Fm·t' + Phim))·sin(2π·Fc·t' + Phc)`.
+
+- **Argument count**: every function takes at least 2 arguments
+  (`vsrcpar.c:85-184` returns `E_BADPARM` below that); rgspice keeps the
+  existing parse-time error
+  `source function '<name>' requires at least 2 arguments`.
+- The t=0 divergence paragraph of "Functional sources (t=0 evaluation)"
+  (rgspice 0-defaults for missing SINE Freq, PULSE Tr/Tf/Pw, EXP Td1/Tau1,
+  SFFM Fc/Fm, AM Fm/Fc) stays **`.op`-only**: in `.tran` the C defaults
+  above apply everywhere, including the pre-tran op at t = 0.
+- **Plain-`I` double scaling under the pre-tran op** (C-faithful quirk):
+  a plain current source's value is `dcValue` (`isrcload.c:69`, no
+  `srcFact`), and the `MODETRANOP` branch then multiplies by `srcFact`
+  again (`:455-456`) — so under the pre-tran op source stepping a plain
+  `I` is stamped as `dcValue·srcFact²` (a functional `I`, and every `V`,
+  is stamped once). The pre-tran op only runs under `uic` short-circuit
+  with `srcFact = 1`, so the quirk is inert in practice; rgspice
+  reproduces the formula rather than the reachability.
+
+### S3 — integration: companion models and state
+
+The per-step solve is **Newton only** — the gmin/source-stepping ladder of
+`.op` (`cktop.c`) applies to the initial op, not to tran steps.
+
+Integration method: **trapezoidal**, order 1 or 2 (C: `nicomcof.c:32-50`).
+There is **no separate "backward Euler" method** in ngspice — order 1
+*is* backward Euler (`nicomcof.c:37-40`: `ag = {1/h, −1/h}`).
+
+Coefficients (h = delta, xmu = 0.5):
+
+- Order 1: `ag[0] = 1/h`, `ag[1] = −1/h` (`nicomcof.c:38-39`).
+- Order 2: `ag[0] = 1/(h·(1−xmu)) = 2/h`, `ag[1] = xmu/(1−xmu) = 1`
+  (`nicomcof.c:43-44`).
+
+State variables per C/L instance (C: `capdefs.h`/`inddefs.h`):
+
+- Capacitor: `q` (charge) and `ccap = q + 1` (the stamped-current state).
+- Inductor: `flux` (current) and `volt = flux + 1` — the ccap slot holds
+  the inductor voltage (`inddefs.h:86`).
+- **State-ring slot layout**: per device type, not netlist-interleaved
+  (C `cktsetup.c:100-106` calls `DEVsetup` per device type, each consuming
+  slots from a running counter): all capacitors take slots `0 … 2·n_caps−1`
+  in netlist order among the caps, then all inductors take
+  `2·n_caps … 2·n_caps + 2·n_inds−1` in netlist order among the inds.
+
+State rotation (`dctran.c:742-746`): once per step attempt, **outside**
+the Newton retry loop: `states[maxOrder+1 … 0]` shift up by one, the
+oldest buffer is recycled into `states[0]`. `CKTstate0` = `states[0]`
+(current step), `CKTstate1` = `states[1]` (previous step).
+
+Capacitor stamp (C: `capload.c:52-79` + `niinteg.c:25-40,77-78`):
+
+- `q_n = C·vcap`, where `vcap` is the previous-iterate capacitor voltage
+  (the `rhsOld` difference; `CAPinitCond` under the seeding conditions of
+  "S3 — first-step history").
+- Order 1: `ccap = ag[0]·q_n + ag[1]·q_p` (`niinteg.c:28-29`);
+  order 2: `ccap = −ccap_prev·ag[1] + ag[0]·(q_n − q_p)`
+  (`niinteg.c:32-34`, `ccap_prev = state1[ccap]`).
+- `geq = ag[0]·C` (companion conductance), `ceq = ccap − ag[0]·q_n`
+  (`niinteg.c:77-78`).
+- Stamp: `G[pos,pos] += geq`, `G[neg,neg] += geq`, `G[pos,neg] −= geq`,
+  `G[neg,pos] −= geq`; `rhs[pos] −= ceq`, `rhs[neg] += ceq`
+  (`capload.c:74-79`).
+- Invariant: the stamped device current equals `state0[ccap]`. Order 1 →
+  `i = C·(v_n − v_p)/h` (backward Euler); order 2 → one-step trapezoidal
+  `i_k = 2(q_k − q_{k−1})/h − i_{k−1}` (numerically verified against
+  `v = t²`).
+- `state1[q]` is re-copied from `state0[q]` in the **first** Newton
+  iteration of a step running in `MODEINITTRAN` (`capload.c:60-63`), and
+  `state1[ccap]` in the first iteration only (`capload.c:70-73`); later
+  iterations of the same step see the frozen history (the mode switches
+  to `MODEINITFLOAT` after the first Newton iteration, `niiter.c:442-445`).
+
+Inductor stamp (C: `indload.c:38-50,93-127`): the branch row is
+`v(a) − v(b) = (L/m)·i + veq` with `NIintegrate` over the flux state
+(`indload.c:113`, `cap = L/m`):
+
+- Order 1: `volt = ag[0]·flux_n + ag[1]·flux_p` →
+  `v(a) − v(b) = (L/h)·i_n − (L/h)·flux_p` (backward Euler).
+- Order 2: `volt = −volt_prev·ag[1] + ag[0]·(flux_n − flux_p)` →
+  `v(a) − v(b) = (2L/h)·i_n − i_p·(2L/h)·… ` — the exact C form is
+  `volt = −state1[volt]·ag[1] + ag[0]·(state0[flux] − state1[flux])`
+  (`niinteg.c:32-34` with the flux states), stamped as the branch rhs.
+- The first-iteration seeding rules mirror the capacitor (flux from
+  `rhsOld[brEq]` without uic — `indload.c:41-49`; from `INDinitCond`
+  with uic; `state1[flux]` copied in the first `MODEINITTRAN` iteration —
+  `indload.c:104-107`).
+
+### S3 — first-step history (initial conditions)
+
+The first tran step seeds the C/L history as follows (the mechanism: the
+first Newton iteration runs in `MODEINITTRAN`, seeds `state1` from
+`rhsOld`, and `niiter.c:442-445` then switches to `MODEINITFLOAT`, which
+freezes the history for the rest of the step):
+
+rgspice simplification (no result divergence): in C every step after the
+first enters `NIiter` in `MODEINITPRED` (`dctran.c:793`), whose first
+iteration only re-copies the previous history into `state0`
+(`capload.c:54-56`, `indload.c:99-101`) before the state machine switches
+to `MODEINITFLOAT` (`niiter.c:446-447`) — a Newton start heuristic that
+does not change the converged fixed point. rgspice runs **pure FLOAT
+Newton for every step** and reproduces only the `MODEINITTRAN` first-step
+seeding faithfully, via an `init_tran` flag that applies the `state1`
+copies of the first Newton iteration of the first step.
+
+- **Without `uic`**: the pre-tran **op solution** — capacitor
+  `q_p = C·v_op`, inductor `flux_p = L·i_op` (cap: `rhsOld` difference,
+  `capload.c:48-51`; ind: `rhsOld[brEq]`, `indload.c:45-48`). `.ic`
+  values are part of that op solution (node pinning, above).
+- **With `uic`**: the device `ic=` if given; else for capacitors the `.ic`
+  node voltage via `CAPgetic` (`CAPinitCond = rhs[pos] − rhs[neg]` at
+  `CKTic` time, `capgetic.c:29`); else 0. Inductors: device `ic=` only,
+  else 0 (no `getic` — `indinit.c`). Device `ic=` is not parsed on
+  `R`/`C`/`L` in rgspice (see above), so in practice: capacitors from
+  `.ic`/0, inductors always 0.
+
+### S3 — step control
+
+Full algorithm (C: `dctran.c`, `traninit.c`); all constants verified:
+
+Initial setup (`dctran.c:199`, `:221-228`, `:356-366`; `traninit.c:29-36`):
+
+- `delta₀ = MIN(tstop/100, tstep)/10` (`dctran.c:199`).
+- Breakpoint list = `[0, tstop]` (`dctran.c:221-228`); with `uic`, an
+  extra breakpoint at `tstep` is added in the first timepoint
+  (`dctran.c:593-594`).
+- `maxStep = Tmax` if `Tmax > 0`, else `MIN(tstep, (tstop − tstart)/50)`
+  (`traninit.c:29-34`).
+- `delmin = 1e-11·maxStep` (`traninit.c:36`).
+- `minBreak = 5e-5·maxStep` (`dctran.c:413-414`).
+- `saveDelta = tstop/50` (`dctran.c:366`); `deltaOld[0..6] = maxStep`
+  (`dctran.c:359-361`); order = 1 (`dctran.c:357`).
+
+Per timepoint (`dctran.c:541-668`):
+
+1. `delta = MIN(delta, maxStep)` (`:561`).
+2. **Breakpoint path** — if `time ≈ breaks[0]` (ULP-close) or
+   `breaks[0] − time ≤ delmin` (`:569-571`):
+   - order = 1 (`:575`);
+   - `delta = MIN(delta, 0.1·MIN(saveDelta, breaks[1] − breaks[0]))`
+     (`:588-589`);
+   - if firsttime: `uic` → add breakpoint at `tstep` (`:593-594`);
+     `delta /= 10` (`:596`);
+   - `delta = MAX(delta, 2·delmin)` (`:604`).
+3. **Breakpoint cut** — else if `time + delta ≥ breaks[0]` (`:611-618`):
+   `saveDelta = delta`; `delta = breaks[0] − time`.
+4. **Equalising** — else if `time + 1.9·delta > breaks[0]` (`:622-628`):
+   `saveDelta = delta`; `delta = (breaks[0] − time)/2` — the two steps
+   before the breakpoint become equal. The non-XSPICE branch has **no**
+   `breaks[1]` reference, **no** `minBreak` check and **no** `saveDelta`
+   bound (the XSPICE variant at `:671-675` carries those guards and is
+   dead in the reference build).
+5. **Stale-breakpoint throwout** — after each **accepted** timepoint
+   (`:456-457`): if `time > breaks[0]` the head breakpoint is cleared
+   (`CKTclrBreak`, single clear, strict `>`). The throwout loop at
+   `:651-662` is XSPICE-only and does not run.
+6. **tstop** — there is **no separate tstop force** in the non-XSPICE
+   build: tstop is the last breakpoint and is hit through the breakpoint
+   cut of step 3 once `breaks[0] == tstop`; landing on it ends the run
+   via the end condition of step 11 (`time >= tstop`, `:515-516`).
+7. **Step attempt** (`:738-790`): `deltaOld` shift (`:738-740`); state
+   rotation (`:742-746`); `olddelta = delta` (`:760`); `time += delta`
+   (`:762`); `deltaOld[0] = delta` (`:763`); `NIcomCof` (the coefficients
+   above, `:764`); Newton solve `NIiter(tranMaxIter)` (`:790`).
+8. **Nonconvergence** (`:806-834`): `time −= delta`; `delta /= 8`;
+   `rhsOld ← rhsAccepted` (NEWRETRY, `:815-826`); order = 1 (`:834`);
+   if firsttime the mode returns to `MODEINITTRAN` (`:831-832`). Retry.
+9. **Truncation check** (`:862-928`, see below); accepted points advance
+   to the next timepoint.
+10. **Two-strikes** (`:992-1007`): if `delta ≤ delmin`: first strike
+    (`olddelta > delmin`) → `delta = delmin`, retry; second strike →
+    error `Timestep too small` (rgspice message:
+    `timestep too small during '.tran' — circuit may be unstable or
+    contain a loop of ideal elements`; C: `E_TIMESTEP`, `:1000-1006`).
+11. **End condition** (`:515-516`): `time >= tstop || AlmostEqualUlps`
+    with tstop → done.
+
+### S3 — truncation error control (chgtol/trtol)
+
+After a converged step (not the first — `dctran.c:862-884` accepts the
+first timepoint without a check):
+
+- `newdelta = delta`; `CKTtrunc(&newdelta)` (`:886-889`).
+- `CKTtrunc` (`ckttrunc.c:20-56`): `timetemp = HUGE`; every device with a
+  truncation hook (`DEVtrunc`) runs `CKTterr`, which updates `timetemp`
+  via `MIN`; finally `newdelta = MIN(2·delta, timetemp)` (`:53`). In
+  rgspice's scope the hooks are **CAPtrunc** (`captrunc.c:26` →
+  `CKTterr(CAPqcap)`) and **INDtrunc** (`indtrunc.c:24` →
+  `CKTterr(INDflux)`); a circuit without C/L gets `timetemp = HUGE` →
+  `newdelta = 2·delta` (the step doubles).
+- `CKTterr(qcap)` (`cktterr.c:13-78`), per C/L state:
+  - `volttol = abstol + reltol·MAX(|state0[ccap]|, |state1[ccap]|)`
+    (`:37-38`);
+  - `chargetol = reltol·MAX(MAX(|state0[q]|, |state1[q]|), chgtol)/delta`
+    (`:40-41`); `tol = MAX(volttol, chargetol)` (`:42`);
+  - divided differences over `states[0] … states[order+1]` **inclusive**
+    (order 1 → 3 buffers, order 2 → 4) with the `CKTdeltaOld` history
+    (`:44-59`: the inner loop reads `diff[i+1]` up to `i = order`);
+  - `factor = trapCoeff[order−1]`: order 1 → 0.5, order 2 → the C
+    literal `0.08333333333` (`:32-35`, `:65-67`; not the exact 1/12);
+  - `del = trtol·tol / MAX(abstol, factor·|diff[0]|)` (`:69`); order 2 →
+    `del = sqrt(del)` (`:70-71`);
+  - `*timeStep = MIN(*timeStep, del)` (`:77`).
+- **Accept**: `newdelta > 0.9·delta` (`:894`). Then the order-raise test
+  (`:915-926`): if order == 1 and maxord > 1: re-run `CKTtrunc` with
+  order = 2; if the result is `≤ 1.05·delta` → keep order 1, else order =
+  2. Accept: `delta = newdelta` (`:928`).
+- **Reject** (`:972-987`): `time −= delta` (redo the step);
+  `delta = newdelta`.
+
+### S3 — output
+
+- `SimulationResult` gains a shared time axis: `times: Vec<f64>` — one
+  entry per accepted timepoint, in time order. `Waveform.points[i]` is
+  the value at `times[i]` (all waveforms share the same axis length).
+- `.op` keeps its shape: `times = [0.0]`, one sample per waveform.
+- **t = 0 rule** (`dctran.c:496-499`): without `uic` the t = 0 point (the
+  op solution) **is** dumped; with `uic` the t = 0 point is **not** dumped
+  (the dump condition is `(UIC && time > 0 && time >= tstart) ||
+  (!UIC && time >= tstart)`).
+- `tstart` gates output only (`time >= tstart`); points before `tstart`
+  are computed but not emitted.
+- **Dumped vector = `rhs_old`** (C-faithful). `NIiter` returns
+  `Converged` *before* the `rhs`/`rhs_old` swap (`niiter.c:431` return vs
+  the swap at `:459`; rgspice mirrors this — `solver.rs` returns before the
+  swap). After an accepted step `rhs` is the converged solution and
+  `rhs_old` is the pre-final iterate. `CKTdump` plots `CKTrhsOld+1`
+  (`cktdump.c:43`), so rgspice dumps `rhs_old` with no extra copies — the
+  same is true of the t = 0 (non-uic) dump, which uses the pre-final op
+  iterate.
+- **Device currents in `.tran`** (C-faithful report values; the `.op`
+  values are unchanged):
+  - `i(Cn)` = the capacitor companion current `state0[ccap]` of the last
+    load at the accepted timepoint (`capask.c:71-79`, `DOING_TRAN` and not
+    `MODETRANOP` → `state0[CAPccap]·m`; verified to be the current into
+    the positive terminal). In `.op` it stays `0.0` (`capask.c:69-73`:
+    `DCOP`/`TRCV` → 0, `MODETRANOP` → 0). The t = 0 (non-uic) dump and
+    every pre-tran-op load skip the companion hook, so `i(Cn)` stays `0`
+    there — matching C (`state0[ccap]` is still 0 before the first trial
+    step seeds it).
+  - `i(In)` = the source-function value `f(t)` at the sample time when the
+    line carries a function, else the plain `value` (`isrcask.c:95-96`
+    returns the last load's stored `m·value`; in tran the function replaces
+    the DC value, so the last load is `f(t)`). In `.op` it stays the plain
+    / t = 0-evaluated `value`.
+  - `i(Ln)`, `i(Vn)`, `i(En)` and the controlled sources stay the branch
+    current unknown `x[branch]` (`indask.c:67` reads `rhs_old[INDbrEq]`,
+    consistent with dumping `rhs_old`) — unchanged from `.op`.
+- Waveform names and order are unchanged (`v(<node>)` first-appearance
+  order incl. `v(0)`, then device currents in netlist order).
+
+### S3 — divergences
+
+- **D1 — nonlinear devices without truncation contribution**: `D`/`Q`/`J`
+  (and switches) are evaluated each step in the Newton solve as in `.op`,
+  but contribute **nothing** to the truncation control. C's
+  `DIOtrunc`/`BJTtrunc`/`JFETtrunc` act on charge states
+  (`DIOcapCharge` etc., `diotrunc.c:23`) that rgspice does not model.
+- **D2 — PWL repeat**: `REPEAT`/`R=`/`TD=` parameters unsupported (past
+  the last breakpoint the value is the last breakpoint value).
+- **D3 — `.tran` parameter strictness**: rgspice hard-errors on an
+  unknown parameter token and accepts `uic` in any case; C warns and
+  ignores (`inp2dot.c:446`) and requires lowercase `uic` (`:442`).
+- **D4 — SFFM/AM warnings fire per occurrence** in rgspice; C uses
+  process-wide static flags (`vsrcload.c:246`, `:271-281`).
+- **D5 — one analysis per netlist**: `.op` + `.tran` together and multiple
+  `.tran` lines are rejected; C runs them sequentially.
+- **D6 — PULSE argument labels**: the 7th argument is `Per` (period) and
+  the 8th is `N` (pulse count) — matching the C code and ngspice help;
+  the stale C comment at `vsrcload.c:150` ("7th parameter is number of
+  pulses") is not followed. The xs-mode phase variant (7th arg = phase)
+  is out of scope.
+- **D7 — `K` mutual inductances**: validate-only in S3 (pairwise stamps
+  are a follow-up; C `mutual`/`indload.c:52-84` not ported).
+- **D8 — `Timestep too small` message**: rgspice uses its own sentence
+  (C: `CKTtrouble(ckt, "Timestep too small")`).
+- **D9 — source breakpoints deferred**: C's `CKTaccept` (`dctran.c:448`)
+  runs `VSRCaccept`/`ISRCaccept` (`vsrcinit.c:44`, `isrcinit.c:44`), which
+  schedule breakpoints at `PULSE`/`PWL` transition points via
+  `CKTsetBreak` (`cktsetbk.c`). rgspice does **not** populate the
+  breakpoint list from sources in S3 — it stays `[0, tstop]` (+ `uic`
+  `tstep`) per the step-control section. The generic breakpoint path
+  (cut/equalise/throwout) is unchanged and would consume source breaks if
+  added later; only the *scheduling* is deferred. Consequence: steps may
+  straddle a `PULSE`/`PWL` corner, so transition sharpness is reduced
+  (truncation control partially compensates). Source breakpoints are a
+  follow-up (like D7's pairwise `K` stamps).
+
+### S3 — required test cases
+
+All in `rgspice-core` (`.tran` analyses), except where noted:
+
+| # | test | netlist (abridged) | expected |
+| --- | --- | --- | --- |
+| 1 | `tran_rc_charging_analytic` | `V1 1 0 PULSE(0 5 0 1n 1n 1 10)`; `R 1 2 1k`; `C 2 0 1u`; `.tran 1u 10u` | `v(2)` follows `5(1 − e^(−t/RC))` within a few % at the sample points; `times[0] == 0.0` (no uic → t=0 dumped); first point `v(2) == 0` |
+| 2 | `tran_rc_uic_no_t0` | same + `uic`, `.ic V(2) = 1` | `times[0] > 0` (t=0 **not** dumped); `v(2)` starts from 1 V and charges toward 5 V |
+| 3 | `tran_ic_op_pinning` | RC + `.ic V(2) = 2` without uic | op point `v(2) == 2`; first tran step history = 2 V (no jump at the first step beyond the RC update) |
+| 4 | `tran_ic_unknown_node_warns` | `.ic V(nosuch) = 5` + RC + `.tran` | warning `IC on non-existent node 'nosuch', ignored`; simulation completes |
+| 5 | `tran_pulse_train_ends` | `V1 1 0 PULSE(0 5 0 1n 1n 1u 2u 3)`; RC; `.tran 1u 10u` | after `3·2u = 6u` the source is 0 V; `v(2)` decays to 0 |
+| 6 | `tran_sine_steady_state` | `V1 1 0 SINE(0 5 1k)`; `R 1 2 1k`; `C 2 0 1u`; `.tran 10u 20u` | `v(2)` tracks the analytic RC sine response; amplitude within tolerance of 5 V·(1/√(1+(ωRC)²))… — assert against the C-verified discrete companion solution instead (see #7) |
+| 7 | `tran_trap_order2_matches_c` | RC + `.tran`, forced order 2 via `maxord=2` and a truncation-friendly deck | the rgspice solution matches the one-step-trapezoidal recursion `i_k = 2(q_k − q_{k−1})/h − i_{k−1}` recomputed in the test from the rgspice `times`/`v(2)` samples (self-consistency), and order 1 matches the BE recursion `i = C(v_n − v_p)/h` |
+| 8 | `tran_lc_oscillation` | `V1 1 0 PULSE(0 10 0 1n 1n 5u 10u)`; `L 1 2 1m`; `C 2 0 1u`; `.tran 1u 100u` | the free LC rings at `1/(2π√(LC)) ≈ 5.03 kHz` (period ≈ 199 µs, so the 100 µs run covers about half a period): `v(2)` and `i(L1)` bounded (no blow-up), `i(L1)` reverses and `v(2)` turns over at a local max > 1 V, and `½L·iL² + ½C·v2²` is conserved **in the isolated inter-pulse window** (5.5 µs…9.5 µs, source off, L/C a parallel loop) — the repeating train keeps injecting energy, so a whole-run check is meaningless |
+| 9 | `tran_tstart_gates_output` | RC + `.tran 1u 10u 5u` | `times[0] >= 5u`; the pre-tstart steps are computed (the final values reflect the full 0..10u evolution) |
+| 10 | `tran_tmax_limits_step` | RC + `.tran 1u 10u 0 100n` | every `times` delta `<= 100n·(1+eps)` |
+| 11 | `tran_validation_errors` | four decks: `Tstop <= 0`, `Tstep <= 0`, `Tstart >= Tstop`, `Tmax` negative | the exact error messages of the validation table; `Tmax` negative accepted (no validation) |
+| 12 | `tran_op_tran_mutex` | deck with `.op` and `.tran`; deck with two `.tran` | `'.op' and '.tran' are mutually exclusive (one analysis per netlist)` / `.tran given more than once` |
+| 13 | `tran_options_itl4_maxord` | `.options itl4=50 maxord=1` + RC + `.tran` | runs (order 1); `maxord=0` → warning + clamp to 1; `maxord=9` → warning + clamp to 6 |
+| 14 | `tran_timestep_too_small` | a deck that cannot converge (e.g. a loop of ideal voltage sources with a capacitor forced by `.ic`… — or a `Timestep too small` trigger verified by construction) | error `timestep too small during '.tran' — …` (exact message per D8) |
+| 15 | `tran_exp_double_exponential` | `V1 1 0 EXP(0 5 1u 1u 3u 2u)`; RC; `.tran 1u 10u` | `v(2)` follows the double-exponential drive (assert against the C formula recomputed in the test) |
+| 16 | `tran_pwl_interpolation` | `V1 1 0 PWL(0 0 1u 5 2u 0)`; RC; `.tran 100n 5u` | `v(2)` tracks the PWL triangle (sample-point assertion) |
+| 17 | `tran_sffm_am_modulated` | `V1 1 0 SFFM(0 1 1k 5 100)`; RC; `.tran 1u 20u`; and an `AM(0 1 1 5k 100k)` deck | waveforms finite; assert against the C formulas recomputed in the test (MDI clamp warning when `Mdi > Fc/Fm`) |
+| 18 | `tran_nonlinear_diode_rc` | diode clamp: `V1 1 0 PULSE(0 5 0 1n 1n 1u 2u)`; `R 1 2 100`; `D 2 0 DM`; RC to 2; `.tran` | diode conducts on the pulses; `v(2)` clamped near the diode drop (peak 0.55…0.95 V); no truncation contribution (D1) — the step control still runs (C/L present). The 1 ns edges are not resolved (D9): the step straddles the fall corner and the trapezoid rings on the R·C = 10 ns node, a bounded decaying undershoot (~−0.25 V on the first fall); the test bounds `|v(2)| < 2` and asserts `v(2)` settles back to ~0 between pulses |
+| 19 | `tran_times_axis_shared` | any `.tran` deck with ≥ 2 waveforms | `times.len() == v(x).points.len() == i(R1).points.len()`; `times` strictly increasing |
+| 20 | `tran_op_unchanged` | existing S1/S2 `.op` decks (incl. functional sources) | byte-identical results to the pre-S3 outputs (regression guard) |

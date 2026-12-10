@@ -15,8 +15,10 @@ mod solver;
 mod switch;
 #[cfg(test)]
 mod tests;
+mod tran;
 
 pub(crate) use solver::solve;
+pub(crate) use tran::run;
 
 use crate::expression;
 
