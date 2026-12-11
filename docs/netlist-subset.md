@@ -3289,6 +3289,16 @@ Per timepoint (`dctran.c:541-668`):
 8. **Nonconvergence** (`:806-834`): `time −= delta`; `delta /= 8`;
    `rhsOld ← rhsAccepted` (NEWRETRY, `:815-826`); order = 1 (`:834`);
    if firsttime the mode returns to `MODEINITTRAN` (`:831-832`). Retry.
+    An expression-source evaluation error takes the same path: C's
+    `NIiter` returns a load error immediately (`niiter.c:74-84`) and
+    carries no error state between calls, so every retry re-evaluates
+    the expressions from the restored accepted state. A transient
+    out-of-range evaluation (a Newton iterate leaving a `LOG`/`SQRT`
+    domain while the accepted solution stays inside it) therefore
+    recovers with a smaller step; only a persistent breakdown runs down
+    to the two-strikes rule. rgspice clears its `eval_error` before
+    every `.tran` trial for the same reason. The pre-tran op and the
+    `.op` chain return the evaluation error directly instead.
 9. **Truncation check** (`:862-928`, see below); accepted points advance
    to the next timepoint.
 10. **Two-strikes** (`:992-1007`): if `delta ≤ delmin`: first strike
@@ -3446,3 +3456,4 @@ All in `rgspice-core` (`.tran` analyses), except where noted:
 | 19 | `tran_times_axis_shared` | any `.tran` deck with ≥ 2 waveforms | `times.len() == v(x).points.len() == i(R1).points.len()`; `times` strictly increasing |
 | 20 | `tran_op_unchanged` | existing S1/S2 `.op` decks (incl. functional sources) | byte-identical results to the pre-S3 outputs (regression guard) |
 | 21 | `tran_tstep_zero_default` | RC + `.tran 0 10u 5u` | parse substitutes `tstep == tstop/1000` exactly; the run completes; `times[0] >= 5u` (Tstart gating unchanged); `v(2)` follows the analytic RC curve (the default produces a working run) |
+| 22 | `tran_expr_domain_error_recovers` | stiff-L kickback deck: `V1 bp 0 320`; `L1 bp p 1600 Rser=10`; `G1 p k VALUE={1.2e-3·POW(V(g,k)+2.01,1.5)·(1+V(p,k)/250+1e-12·LOG(V(p,k)+150000))}`; `Rk k 0 150`; `Ck k 0 1000u`; `V2 g 0 PULSE(-2 0 0 1u 1u 20m 40m)`; `.tran 100u 0.2 0` — the `LOG` term leaves its domain on a single Newton iterate during the kickback (the accepted solution stays inside: min argument ≈ 2.2 kV) | the run completes to `tstop` (the retry re-evaluates from the accepted state and converges with a smaller step — "S3 — step control" item 8); all waveforms finite. The pre-fix sticky-`eval_error` behavior ended this deck with `timestep too small` |

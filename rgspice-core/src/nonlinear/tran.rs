@@ -860,6 +860,15 @@ pub(crate) fn run(circuit: &Circuit) -> Result<TranSolution> {
                 tr.ni_com_cof();
                 old_delta
             };
+            // Every trial is a fresh `NIiter` (`niiter.c:74-84`,
+            // `dctran.c:806-834`): a failed expression evaluation aborts
+            // only that trial, and the retry re-evaluates from the
+            // restored accepted state. C keeps no error state between
+            // calls, so `eval_error` is cleared per trial — a sticky
+            // error would turn one transient domain crossing into an
+            // endless chain of instant `Singular` results until the
+            // two-strikes rule fires the "timestep too small" error.
+            nc.eval_error = None;
             nc.phase = Phase::Float;
             let itl4 = tran_ref(&nc)?.itl4;
             let result = nc.niiter(itl4);

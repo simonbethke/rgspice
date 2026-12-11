@@ -1197,6 +1197,110 @@ of `tran_validation_errors` replaced by a negative-Tstep case.
 runs (result with time stamps, Tstart gating unchanged); negative Tstep
 still errors; existing `.tran` validation tests unchanged.
 
+## R20 — `.tran` timestep collapse on stiff high-inductance circuits (Lumex.asc) (limitation, investigation)
+
+**Status:** open — root cause of the error pattern identified and fixed
+2026-12-11 (see "Root cause"); the end-to-end Lumex verification stays
+pending (companion fixture, not in the repo).
+
+**Evidence:** webspice user report (2026-12-10): the browser `.tran` run of
+`webspice/Lumex.asc` (tube amp: 6× 12AX7 preamp + 4× E182CC output stage,
+MaxTubes.lib; output-transformer windings L1–L4 = 1600 H, L5/L6 = 1 H, all
+`Rser=10`, `K1`/`K2` k=1) fails with
+`timestep too small during '.tran' — circuit may be unstable or contain a
+loop of ideal elements` (~8 s wall, full 1649-line deck,
+`.tran 100u 5 4995m`). (The earlier `Tstep=0` rejection on the same
+schematic is R19; the user's current directive is `100u`.)
+
+**The circuit is valid — LTspice reference (2026-12-10):** LTspice XVII batch
+(`XVIIx64.exe -b`) completes the same deck **both with and without** the `K`
+lines: 68 s / 85 s, 6.7 M / 8.6 M Newton iterations, ~30 % step rejections,
+effective average step 2–3 µs, „Direct Newton iteration for .op point
+succeeded", method = modified trap. The schematic is neither unstable nor
+corrupted.
+
+**rgspice bisection (same deck, WASM build, 2026-12-10):**
+
+- `.tran` parameters: Tstep 100µ/1m, Tstop 0.2/1/5 s, Tstart 0/4.995, `K`
+  lines removed, k=0.999 — all fail identically → not directive-related.
+- Circuit surgery: L1–L6 → 10 Ω resistors (K removed) → **OK** (400 s);
+  output stage XV9–XV12 + L1–L6 + R46/47 + K removed → **OK** (156 s);
+  C25/C26 (1000 µF cathode caps) removed → fails; feedback caps
+  C9/C21/C24/C23 removed → fails; E182CC → 12AX7 swap → fails (271 s) →
+  trigger = **any tube output stage driving the transformer windings**, not
+  the E182CC model specifically, not the bypass/feedback caps.
+- T-bisection (tstart=0, tstep=100µ): Tstop 0.005/0.01/0.02/0.05 s → **OK**
+  (the 0.05 s run is fully finite, 1497 points); 0.1 s → fails →
+  **late-onset divergence between ~50 and 100 ms** of simulated time, not a
+  startup failure.
+- `.options` levers (`.tran 100u 0.2 0`): `maxord=1` (BE), `trtol=1`,
+  `trtol=70`, `itl4=500`, `reltol=0.01`, `abstol=1e-9`, `gmin=1e-10`,
+  `chgtol=1e-12` — **all fail** (wall 3–271 s; some survive longer but none
+  complete) → no tolerance/step-control lever mitigates.
+
+**Waveform evidence (successful 0.05 s run):** all 381 waveforms finite;
+`v(50)` (E182CC plate on the 1600 H winding) swings to **1608 V** (≈5× the
+320 V B+, inductive kickback); `v(OUT1)`/`v(OUT2)` stay at 0 V — rgspice
+never stamps `K` (below), so the secondary is decoupled and undriven.
+
+**K note:** rgspice stamped `K` nowhere at the time of these runs (R11/R16:
+validation-only, „expansion deferred with transient"), so all these runs
+simulated the transformers **decoupled** — consistent with the K-removal
+variant changing nothing in rgspice. LTspice stamps all couplings and the
+deck succeeds with or without them, so the failure is not coupling-related.
+(The missing `K` stamp was itself a separate gap for physically faithful
+transformer runs — R11/R16.)
+
+**Root cause (confirmed 2026-12-11):** rgspice's `eval_error` — set when
+an expression source's `f` evaluation fails (e.g. `LOG` leaving its
+domain on a Newton iterate) — was **sticky**: once set during a `.tran`
+trial it was never cleared, so every later `niiter` returned `Singular`
+instantly and the trial loop shrank `delta` until the two-strikes rule
+fired the misleading `timestep too small`. C carries no such state:
+`NIiter` returns a load error immediately (`niiter.c:74-84`) and
+`dctran` retries from the accepted state (`dctran.c:806-834`,
+NEWRETRY), so the next `NIiter` re-evaluates fresh — a transient domain
+crossing recovers with a smaller step. Reproduced natively with a
+synthetic stiff-L deck (1600 H winding kickback crossing a `LOG` domain
+on one Newton iterate, accepted solution inside): pre-fix the deck ends
+with the reported error; post-fix it completes.
+
+**Fix (2026-12-11):** the `.tran` trial loop clears `eval_error` before
+every trial (`tran.rs`) — each trial is a fresh `NIiter` (C-faithful).
+The pre-tran op and the `.op` chain still return the evaluation error
+directly. Contract: `netlist-subset.md` "S3 — step control" item 8;
+regression test `tran_expr_domain_error_recovers` (required test #22).
+
+**Mechanism (hypotheses, unverified):** the two-strikes rule (see
+`netlist-subset.md` „S3 — step control", item 10) fires when
+`delta ≤ delmin = 1e-11·maxStep = 1e-15 s` twice consecutively — an
+11-orders-of-magnitude collapse from `delta₀ = 10 µs`, i.e. genuine
+numerical breakdown, not „needs smaller steps". The late onset (~50–100 ms)
+plus the 1608 V kickback suggests a growing oscillation/ringing in the
+feedback amp that rgspice's step control cannot ride out, while LTspice
+(modified trap + rejection policy) completes. Candidates: trap ringing
+without the modified-trap damping (`maxord=1` does not help); Newton /
+expression breakdown on large swings (the tube models' `VALUE=` sources use
+`log`/`exp`/`pwr`/`sqrt` — overflow/NaN on extreme node voltages);
+flux-state scaling in `CKTterr` (flux ~ 160 Wb on the 1600 H windings).
+
+**Scope options (investigation first, no behavior change mandated):**
+
+1. Reproduce natively via the bench harness (`RGSPICE_BENCH_NETLIST`) and
+   instrument the step control around the collapse (t ≈ 50–100 ms):
+   delta/Newton-iteration trajectory, state magnitudes, first non-finite
+   expression value.
+2. Compare against LTspice's modified-trap / step-rejection policy; decide
+   whether rgspice needs the same (deliberate divergence from C → user
+   decision per `AGENTS.md`).
+3. Expression-source robustness during `.tran` (NaN/Inf guards, clamping).
+4. (Separate, already tracked) the missing `K` stamp for physically faithful
+   transformer runs.
+
+**Tests (if fixed):** the Lumex deck (companion fixture, not in the repo) as
+an integration case; a smaller synthetic stiff-L deck as a unit case;
+existing `.tran` tests unchanged.
+
 ## Suggested ordering
 
 0. ~~R8 (JFET support)~~ — done 2026-12-05 (level-1 scope, decisions
@@ -1230,3 +1334,6 @@ still errors; existing `.tran` validation tests unchanged.
 13. R19 (decision: `.tran` Tstep=0 — LTspice allows it, ngspice/rgspice
     reject it; option (a) accept as „not specified" vs. (b) keep +
     document the divergence; blocks LTspice decks with `Tstart > 0`).
+14. R20 (`.tran` timestep collapse on stiff high-inductance circuits —
+    investigate; the Lumex deck is the repro; no user-side workaround
+    found; gate: none, independent of R19).

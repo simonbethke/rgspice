@@ -771,3 +771,43 @@ fn tran_tstep_zero_default() {
         assert!((v - analytic).abs() <= 1e-4, "t={t}: v(2)={v}");
     }
 }
+
+/// #22 — R20 regression: an expression-source evaluation error during a
+/// `.tran` trial is not sticky. The stiff-L kickback drives the `LOG`
+/// term out of its domain on a single Newton iterate (the accepted
+/// solution stays inside: every sample keeps `v(p) > −150000`, i.e. the
+/// LOG argument positive); the retry must re-evaluate from the accepted
+/// state and converge with a smaller step ("S3 — step control" item 8).
+/// Pre-fix the sticky `eval_error` ended the run with `timestep too
+/// small`.
+#[test]
+fn tran_expr_domain_error_recovers() {
+    let r = simulate(&nl(&[
+        ".tran 100u 0.2 0",
+        "V1 bp 0 320",
+        "L1 bp p 1600 Rser=10",
+        "G1 p k VALUE={1.2e-3*POW(V(g,k)+2.01,1.5)*(1.0+V(p,k)/250.0+1e-12*LOG(V(p,k)+150000.0))}",
+        "Rk k 0 150",
+        "Ck k 0 1000u",
+        "V2 g 0 PULSE(-2 0 0 1u 1u 20m 40m)",
+    ]))
+    .unwrap();
+    // The run reaches tstop; every waveform stays finite.
+    assert!(close(r.times.last().copied().unwrap_or(0.0), 0.2));
+    assert!(r.times.len() > 1000, "timepoints={}", r.times.len());
+    for w in &r.waveforms {
+        assert!(
+            w.points.iter().all(|v| v.is_finite()),
+            "waveform '{}' has non-finite values",
+            w.name
+        );
+    }
+    // The accepted solution never leaves the LOG domain (the kickback
+    // only crosses it on Newton iterates).
+    let vp = pts(&r, "v(p)");
+    assert!(
+        vp.iter().cloned().fold(0.0f64, f64::min) > -150000.0,
+        "v(p) left the LOG domain"
+    );
+    assert!(vp.iter().cloned().fold(0.0f64, f64::max) < 150000.0);
+}

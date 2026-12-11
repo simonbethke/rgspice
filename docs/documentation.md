@@ -98,6 +98,21 @@ is the catalog of expected behavior per device family, plus netlists under
 
 ## Changelog
 
+- 2026-12-11 — R20 root-cause fix: expression-evaluation errors during
+  `.tran` are no longer sticky. A failed `f`-evaluation (e.g. `LOG`
+  leaving its domain on a Newton iterate) used to poison every later
+  `niiter` of the run (instant `Singular`), so the trial loop shrank
+  `delta` until the two-strikes rule fired the misleading `timestep too
+  small`. C carries no such state (`niiter.c:74-84` returns the load
+  error; `dctran.c:806-834` retries from the accepted state), so the
+  `.tran` trial loop now clears `eval_error` before every trial —
+  transient domain crossings recover with a smaller step; only a
+  persistent breakdown reaches the two-strikes rule. The pre-tran op
+  and the `.op` chain still report the evaluation error directly.
+  `netlist-subset.md`: "S3 — step control" item 8 extended + test-table
+  row 22; `open-tasks.md`: R20 root cause recorded (Lumex end-to-end
+  verification pending — fixture not in the repo). New test
+  `tran_expr_domain_error_recovers` (#22).
 - 2026-12-11 — R19 option (a): `.tran` accepts `Tstep = 0` as
   „not specified" (LTspice compat), substituted with the internal
   default `Tstop/1000`; negative `Tstep` still errors with the unchanged
