@@ -106,6 +106,40 @@ is the catalog of expected behavior per device family, plus netlists under
 
 ## Changelog
 
+- 2026-12-11 — R24 verdict (docs only, no code change): the corrected
+  C baseline (nine mid-number resistors normalized: 1k5→1500, 2k7→2700,
+  4k7→4700) **completes** the Lumex deck: Tstop=0.29 in 8.79 s,
+  Tstop=5 in 64.33 s wall — at/below the LTspice band (~68–85 s). Op
+  point matches rgspice exactly (90 nodes, max |diff| 0.000482 V);
+  trajectories are on the **same limit-cycle attractor** (v9_p
+  13.45↔627.40 C vs 13.99↔627.12 R, both 1 kHz drive-locked; point-wise
+  diffs are phase drift, RMS 0.35–0.86 % of swing). Per the R24 decision
+  rule → the fix is C-faithful transient-robustness work (step control /
+  rejection / overflow: C `cktterr.c`/`dctran.c`/`niiter.c` vs rgspice
+  `tran.rs`/`solver.rs`); candidate approach 5 (automatic gear/BE
+  fallback) is not needed. `open-tasks.md` R24: new "Verdict" section,
+  "First cheap step" marked done.
+- 2026-12-11 — R24 baseline investigation (docs only, no code change):
+  root cause of the C-vs-rgspice divergence confirmed in
+  `open-tasks.md` R24 (new "C-baseline status" section + repro pitfall):
+  ngspice's default parser drops the trailing digit of mid-number
+  suffixes (`1k5` = 1000 — `INPevaluate` has no post-multiplier digit
+  handling; only `newcompat.lt` selects `INPevaluateRKM_R` = 1500,
+  `inp2r.c:81-85`, `inpeval.c:209`), while rgspice/LTspice parse
+  `1k5` = 1500. The fixture's nine mid-number resistors (supply chain +
+  cathode biases) → the earlier ngspice runs simulated a different
+  circuit (op: 19/90 nodes |diff| > 0.5 V, KCL-verified) → those
+  "ngspice completes" baselines are invalid. No rgspice change (the
+  semantics are the documented R13/R14 user decisions). The C baseline
+  deck must normalize the nine values (1k5→1500, 2k7→2700, 4k7→4700)
+  before comparison; R20's LTspice baselines stay valid (correct
+  circuit).
+- 2026-12-11 — R24 recorded (open): the Lumex deck must complete
+  `.tran` with default options like LTspice (user request via
+  webspice). New fixture `rgspice-core/tests/fixtures/lumex-bench.net`
+  (Lumex deck with models inlined, driven layout, no `.tran` line —
+  consumers append it). `open-tasks.md`: R24 entry + suggested-ordering
+  item 18.
 - 2026-12-11 — Title line: the first deck line is the title (LTspice/ngspice
   convention, `inpcom.c` "skip title line"). `logical_lines` skips line 1
   unless it starts with `.`: a plain-text or `*`-comment title is dropped,

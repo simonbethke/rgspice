@@ -149,10 +149,21 @@ pub fn differentiate(n: &Node, var: &DiffVar) -> Node {
                 return match name.as_str() {
                     // `pow`: const exp via PWR, const base case exists
                     "POW" => differentiate_pow(&args[0], &args[1], var, "PWR", "POW", true),
-                    // `pwr`/`pwrs`: const exp via POW, no const-base case
-                    "PWR" | "PWRS" => {
-                        differentiate_pow(&args[0], &args[1], var, "POW", "PWR", false)
-                    }
+                    // `pwr` (builtin PTpwr): const exp via POW, no const-base case
+                    "PWR" => differentiate_pow(&args[0], &args[1], var, "POW", "PWR", false),
+                    // `pwrs`: the deck's `.func pwrs(x,a){sgn(x)*pow(x,a)}` is inlined and
+                    // differentiated as the product; D(sgn)=0, so D(pwrs) = sgn(a)·D(pow(a,b)).
+                    // The inner D(pow) uses the POW rule (const exp via signed PWR), which is
+                    // nonzero for a negative base — matching C's `PTF_POW` const-exp rule.
+                    "PWRS" => Times(
+                        Box::new(Func {
+                            name: "SGN".into(),
+                            args: vec![args[0].clone()],
+                        }),
+                        Box::new(differentiate_pow(
+                            &args[0], &args[1], var, "PWR", "POW", true,
+                        )),
+                    ),
                     _ => Const(0.0),
                 };
             }

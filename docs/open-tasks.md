@@ -1558,6 +1558,210 @@ the incremental protocol.
 **Gate:** none; independent follow-up on R22. Consumer need: webspice
 progress UI + cancellation (webspice task 50 uses R22 for now).
 
+## R24 — Ride the stiff high-inductance limit cycle in `.tran` with default options (Lumex class)
+
+**Status:** open (2026-12-11). User request (via webspice, 2026-12-11):
+the full `Lumex.asc` deck must simulate to completion **with default
+options** (plain trap, no `.options` line) at LTspice-like wall time.
+The user's latest run (default options, `!.tran 0 5 4995m`) fails after
+18.5 s wall with `timestep too small during '.tran'`.
+
+**Do not re-open R20.** R20 (done, 2026-12-11) already closed:
+- the sticky `eval_error` (fresh `NIiter` per trial; `bec4610`),
+- `Rser` applied in `.tran` (the k=1 differential mode needs the winding
+  resistance; `fc49474`),
+- `K` stamping (R21) and `Tstep=0` acceptance (R19),
+- the diagnosis: the ≈1.6 kV ringing is a **physical, drive-locked limit
+  cycle** (~1 ms — the 1 kHz drive period) of the tube output stage into
+  the 1600 H windings; plain trap is a solver limitation on it; LTspice
+  rides the same cycle with ~31 % step rejections (LTspice's "modified
+  trap" is output post-processing only, not a fix).
+
+R20's working configurations complete the deck but are not
+"like LTspice": `maxord=1` (backward Euler) needs 1095 s wall per 1.0 s
+simulated, `method=gear trtol=1` 787.3 s — the user's deck has
+`Tstop=5`, so hours. Every tested `.options` lever fails under plain
+trap (R20 "Trap-robustness levers": `trtol=1`/`70`, `itl4=500`,
+`reltol=0.01`, `abstol=1e-9`, `gmin=1e-10`, `chgtol=1e-12`, `xmu`).
+
+**Goal / acceptance:** the full Lumex deck (Tstop=5) completes with
+**default options** at native wall time in the LTspice range (~68–85 s
+for the full deck, per the R20 LTspice batch reference), and the
+trajectory stays in the driven limit-cycle range (see "Verification
+plan").
+
+**Fixture:** `rgspice-core/tests/fixtures/lumex-bench.net` (copied
+2026-12-11 from webspice `target/tmp/lumex-bench.net`; 59 584 bytes,
+1653 lines, CRLF — keep byte-identical): the Lumex deck with all models
+inlined (MaxTubes.lib tube models + pot/pot_log). Line 1 is a `*`
+comment title, line 2 is the drive `V1 IN 0 SINE(0 50m 1k)` — the
+correct driven layout (title-line convention, `fc49474`; the
+undriven-comparison mistake is recorded in R20 "Resolution" — never
+compare against an undriven run again). The fixture carries **no
+`.tran` line** (webspice appends the directive from the schematic);
+tests must add one, e. g. `.tran 100u 1 0` for the R20 baseline
+comparison. The seven `µ` suffixes (U+00B5; cap values `1µ`/`22µ`/
+`1000µ`) are valid — rgspice maps `µ` to 1e-6 (`value.rs`).
+
+**Mechanism (summary — full evidence in R20):**
+- The tube `VALUE=` expressions (Koren, `EXP`) overflow when the
+  kickback swing lands a Newton iterate outside their domain (deck line
+  1405); `eval_err=inf` → divergence.
+- The collapse is triggered by a single over-large trial: `delta` grown
+  from ~1e-5 to 9.5e-5 (gear run) lands inside the `EXP` overflow → the
+  two-strikes rule (`delta ≤ delmin = 1e-11·maxStep`,
+  `netlist-subset.md` "S3 — step control" item 10) fires
+  `timestep too small`.
+- The non-dissipative trapezoid preserves the stiff K-coupled winding
+  ringing; flux ~160 Wb on the 1600 H windings.
+- Platform note: the wasm/browser run collapsed between 0.05 and 0.1 s,
+  the native run at t ≈ 0.2924 s — same mechanism, different trajectory.
+
+**C-baseline status (2026-12-11 — root cause of the C-vs-rgspice
+divergence confirmed; earlier C comparisons invalid):** ngspice 47 was
+built out-of-tree (MSVC 2022, dense default solver) and batch runs on
+the fixture deck completed (`Tstop` 0.29/1/5) — but they simulated the
+**wrong circuit**:
+- ngspice's default parser reads mid-number suffixes by **dropping the
+  trailing digit**: `1k5` = 1000, `2k7` = 2000, `4k7` = 4000
+  (`INPevaluate`, `inpeval.c:143-203` — no digit handling after the
+  scale-factor switch). Only `newcompat.lt` selects
+  `INPevaluateRKM_R` (`inpeval.c:209`; "read a digit after multiplier"
+  block `:428-437`), which yields the LTspice value `1k5` = 1500
+  (`inp2r.c:81-85`; same pattern for C/L at `inp2c.c:74`/`inp2l.c:73`).
+- `newcompat.lt` defaults to FALSE (`inpcompat.c:67`) and is only set
+  via `ngbehavior` containing `lt`, `.incpslt`, or a pslt include
+  (`inpcom.c:1533-1558`) — the fixture carries no `.option` lines.
+- The fixture uses mid-number values on exactly nine resistors (R3/R23
+  `2k7`, R8/R13/R14/R26/R35 `1k5`, R21/R22 `4k7`) — including the
+  B1→B2→B3 supply chain and every cathode bias. rgspice parses them
+  LTspice-faithfully (`1k5` = 1500, `spec.md` "Numeric values", the
+  R13/R14 user decisions) → the two simulators ran **different
+  circuits**: 19/90 nodes |diff| > 0.5 V at the op point, KCL-verified
+  (e.g. C's R14 behaves as 1000 Ω: plate current through the 100 k
+  resistor equals `v(V1a_K)/1000` exactly). The earlier "C completes
+  while rgspice collapses" comparison was apples-to-oranges.
+- rgspice needs **no change** — its semantics match LTspice and
+  ngspice-in-lt-mode (documented divergence). The C baseline deck must
+  normalize the nine values first (1k5→1500, 2k7→2700, 4k7→4700; a
+  full value-token scan finds no other divergent form — the remaining
+  hits are subcircuit names like `6N6P`/`12U7` or already-agreeing
+  forms).
+- The seven `µ` cap values need **no** normalization: ngspice
+  pre-translates the micro sign to `u` while reading the deck
+  (`utf8_check`, `inpcom.c:9975-9991` — both the ANSI 0xB5 and the
+  UTF-8 0xC2 0xB5 forms), and rgspice maps `µ` to 1e-6 (`value.rs`) —
+  verified equal waveforms for `1µ`/`1e-6`/`1u` in the built ngspice.
+  Trailing-letter forms (`0.33PF`, `320V`, `2KOHM`) and `1e12`/`1Meg`
+  likewise parse identically (R13/R14 decisions).
+- R20's LTspice baselines (~31 % step rejections, 6.7M/8.6M Newton
+  iterations, avg step 2–3 µs) ran on the correct circuit (LTspice
+  parses `1k5` = 1500) and stay valid as the physical reference.
+
+**Verdict (2026-12-11 — corrected-C baseline complete; C completes):**
+- Normalized decks (`build-c-deck.ps1` step 5: 1k5→1500, 2k7→2700,
+  4k7→4700, exactly 9 replacements, else throw; InvariantCulture):
+  `lumex-c-029n.net` (Tstop=0.29, all 120 v() terms) and
+  `lumex-c-5n.net` (Tstop=5, `.print tran v(v9_p)`).
+- Corrected-C **completes**: Tstop=0.29 in 8.79 s wall (exit 0);
+  Tstop=5 in **64.33 s wall** (62.95 s analysis, 101 235 rows,
+  exit 0) — at/below the LTspice band (~68–85 s).
+- Op point: **exact match** with rgspice — 90 comparable nodes,
+  max |diff| 0.000482 V (print precision); v1a_p = 180.338,
+  v1a_k = 1.27897, b3 = 265.603, v9_p = 319.864.
+- Trajectory over [0, 0.29]: **same limit-cycle attractor** —
+  v9_p C 13.45↔627.40 vs R 13.99↔627.12 (mean 302.1 vs 292.0);
+  v10_p/v11_p/v12_p envelopes within ~1 %; both locked to the 1 kHz
+  drive (C: 290 rising edges / 0.29 s = 1.000 ms; R: median gap
+  1.000 ms, 4 of 291 gaps outside ±0.2 ms). Point-wise diffs are
+  phase drift from accumulated numerical noise: best lag wanders
+  non-monotonically ±0.6 ms (chaotic wander, not a frequency offset),
+  RMS 2.1–5.2 V on a ~600 V swing (0.35–0.86 %).
+- Corrected-C 5 s v9_p: 8.44↔633.27 V, AVG 302.3 (305.3 over the
+  last 1 s) vs the LTspice reference 10.2↔631.4 / AVG 316.9
+  (driven-1.0-s window) — amplitude within ~2 V, mean window-dependent.
+- **Conclusion per the decision rule above ("if ngspice completes the
+  deck, port the behavior C-faithfully"):** the R24 fix is C-faithful
+  transient-robustness work, not a deliberate divergence. Candidate
+  approach 5 (automatic gear/BE fallback) is **not needed**. rgspice's
+  collapse at t ≈ 0.29238 is a robustness gap in rgspice's step
+  control / rejection / overflow handling relative to C on the same
+  dynamics.
+- Next: compare C's `cktterr.c` step/truncation control, `dctran.c`
+  rejection policy (NEWRETRY/`itl4`), and `niiter.c` overflow recovery
+  against rgspice `tran.rs`/`solver.rs`, and close the gap.
+
+**Candidate approaches (candidates, not decisions):**
+1. Step-growth / truncation control (C `cktterr.c`): prevent the
+   over-large trial after a rejection (the gear run shows `delta`
+   growing 10× into the overflow). Note: conservative truncation
+   control alone (`trtol=1`) still collapses under trap (R20: 367 s
+   wall) — not sufficient by itself.
+2. Rejection policy vs. the two-strikes rule: LTspice survives ~31 %
+   rejections; check what ngspice's `dctran` does (NEWRETRY, `itl4`)
+   and whether rgspice's two-strikes is stricter than C.
+3. Expression-overflow handling: clamp/saturate the tube `EXP` domain,
+   or improve Newton recovery on `inf`/NaN iterates (C behavior on
+   domain crossings — `niiter.c`/`dctran.c`).
+4. Flux-state scaling in `CKTterr` (error estimates on ~160 Wb fluxes).
+5. Product-level fallback: detect repeated overflow divergence and
+   switch to gear/BE automatically (the working R20 configurations).
+   This is a deliberate divergence from C — it requires a documented
+   user decision per `AGENTS.md` before implementation.
+
+**First cheap step (before any solver work — done 2026-12-11):**
+run the C ngspice batch on the fixture (`ngspice-ngspice/`, read-only
+reference) — rgspice is a port of ngspice, so its behavior on this deck
+is the C-fidelity reference. If ngspice completes the deck, port the
+behavior C-faithfully; if ngspice collapses too, any fix is a deliberate
+divergence and needs the documented user decision above. (LTspice is
+the physical/behavioral benchmark only — never the C reference.)
+Status: completed on the **normalized** deck (first runs on the
+un-normalized deck were the wrong circuit — see "C-baseline status").
+Corrected-C completes Tstop=5; verdict and numbers in "Verdict" above:
+port C-faithfully.
+
+**Reproduction pitfalls:**
+- The user's real deck (`webspice/Lumex.asc`, 1649 lines) is not in the
+  rgspice repo (local/git-ignored in webspice); use the fixture or the
+  reconstruction deck `lumex-faithful-*.net` from the R20 session (may
+  be lost; rebuild per R20 if needed: 2× E182CC push-pull, shared
+  cathode, `K1 L1 L2 L5 1`, `.tran 100u 1 0`).
+- Title line: rgspice `fc49474` drops the first physical line as title
+  unless it starts with `.` — driven decks need the title on line 1 and
+  `V1 IN 0 SINE(0 50m 1k)` on line 2 (the fixture has this layout).
+- `Rser=10` on the windings is required (k=1 differential mode; R20
+  stiff-deck fix) — the fixture carries it.
+- Mid-number suffixes: ngspice's default parse drops the trailing digit
+  (`1k5` = 1000), rgspice/LTspice give 1500 — any C baseline deck must
+  normalize the nine fixture resistors first (see "C-baseline status").
+- Baselines to reproduce (native release build, R20): plain trap
+  collapses at t ≈ 0.2924 s; `method=gear` 0.4839 s; `method=gear
+  trtol=1` completes 1.0 s in 787.3 s; `maxord=1` completes in 1095 s.
+- Op point (the correct starting point): rgspice `v(50)` = 319.863846 V
+  vs LTspice 319.864 V; `v(1)` = 180.338457 vs 180.338.
+
+**Verification plan (for the eventual fix):**
+- Native release build; the full deck (fixture + `.tran` with Tstop=5,
+  or the user directive `.tran 0 5 4995m`) completes with **default
+  options**; wall time in the LTspice range (~68–85 s).
+- Trajectory check against the driven LTspice reference: `v(50)` limit
+  cycle 10.2 ↔ 631.4 V (AVG 316.9 over the driven 1.0 s); op point as
+  above.
+- Regression: the existing `.tran` tests — required cases #22
+  (expression-domain recovery), #23–25 (`K` stamp), #26–27 (gear) —
+  plus `rser_tran_matches_explicit_series`.
+- Browser end-to-end via webspice: `cargo update -p rgspice-sim` +
+  `npm run build-wasm` in `web/`, then the user deck `!.tran 0 5 4995m`
+  (a webspice task; note the wasm/native trajectory difference).
+- New required test case (per `AGENTS.md`: new behavior requires a
+  test): a small **synthetic** stiff limit-cycle deck (R20-style
+  stiff-L + `VALUE=` overflow) that completes with default options. The
+  59.6 KB Lumex fixture stays an external end-to-end benchmark, not a
+  unit-test fixture.
+
+**Gate:** none; independent of R23.
+
 ## Suggested ordering
 
 0. ~~R8 (JFET support)~~ — done 2026-12-05 (level-1 scope, decisions
@@ -1603,3 +1807,6 @@ progress UI + cancellation (webspice task 50 uses R22 for now).
     option a)~~ - done 2026-12-11 (see the R22 entry).
 17. R23 (step-driven `.tran` API with cancellation - option b, deferred;
     unblocks a webspice "stop" button and streamed results).
+18. R24 (ride the stiff high-inductance limit cycle with default options
+    - Lumex class; user priority 2026-12-11: the deck must complete like
+    LTspice; C-reference run on the fixture first, solver work after).

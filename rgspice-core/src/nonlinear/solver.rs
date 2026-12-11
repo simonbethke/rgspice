@@ -55,6 +55,13 @@ impl NonlinearCircuit {
     }
 
     fn factorize_and_solve_inner(&mut self) -> std::result::Result<(), ()> {
+        // R24 diagnostic (temporary, gated): force a full pivoted
+        // factorization on every Newton iteration instead of the
+        // pivoting-free refactor, to test whether the refactor/ordering
+        // is what makes the failing trial diverge.
+        if std::env::var_os("RGSPICE_FULLFACT").is_some() {
+            self.should_reorder = true;
+        }
         let mut a = self.loaded_a_with_diag();
         let mut b = self.b.clone();
         let mut keep_reorder = false;
@@ -62,6 +69,7 @@ impl NonlinearCircuit {
             (Some(f), false) => match lu::refactor(&mut a, &mut b, f) {
                 Ok(()) => f.clone(),
                 Err(_) => {
+                    self.dbg_fail_stage = 1;
                     keep_reorder = true;
                     self.should_reorder = true;
                     let mut a2 = self.loaded_a_with_diag();
@@ -70,15 +78,22 @@ impl NonlinearCircuit {
                         Ok(f2) => {
                             a = a2;
                             b = b2;
+                            self.dbg_fail_stage = 0;
                             f2
                         }
-                        Err(_) => return Err(()),
+                        Err(_) => {
+                            self.dbg_fail_stage = 2;
+                            return Err(());
+                        }
                     }
                 }
             },
             _ => match lu::factor(&mut a, &mut b) {
                 Ok(f) => f,
-                Err(_) => return Err(()),
+                Err(_) => {
+                    self.dbg_fail_stage = 3;
+                    return Err(());
+                }
             },
         };
         self.factor = Some(factor);
@@ -90,7 +105,161 @@ impl NonlinearCircuit {
                 self.rhs = x;
                 Ok(())
             }
-            Err(_) => Err(()),
+            Err(_) => {
+                self.dbg_fail_stage = 4;
+                Err(())
+            }
+        }
+    }
+
+    /// R24 diagnostic (gated by `RGSPICE_TRAN_DEBUG`, temporary): dump the
+    /// failed `niiter` call — the failing stage, the loaded-matrix and rhs
+    /// magnitudes, the per-iteration Newton profile (the last 24 iterations:
+    /// `max |x_k − x_{k−1}|` and its dominant row, plus the row with the
+    /// largest convergence-tolerance excess), and the conv-failing rows of
+    /// the last iteration.
+    fn dbg_report(&self, result: NiResult, max_iter: i32) {
+        let row = |i: usize| -> String {
+            if i < self.n_ext {
+                self.node_names[i].clone()
+            } else if i < self.n_ext + self.n_prime {
+                format!("prime{}", i - self.n_ext)
+            } else {
+                format!("br{}", i - self.n_ext - self.n_prime)
+            }
+        };
+        // The conv-tolerance excess per row: `|dx| − tol` (positive = the
+        // row keeps the convergence test from passing).
+        let volt_rows = self.n_ext + self.n_prime;
+        let excess = |i: usize| -> f64 {
+            let new = self.rhs[i];
+            let old = self.rhs_old[i];
+            let tol = self.reltol * old.abs().max(new.abs())
+                + if i < volt_rows {
+                    self.vntol
+                } else {
+                    self.abstol
+                };
+            (new - old).abs() - tol
+        };
+        let mut max_a = 0.0f64;
+        let mut arg_a = (0usize, 0usize);
+        for i in 0..self.n {
+            for (j, &v) in self.a.row(i).iter().enumerate() {
+                let av = v.abs();
+                if av > max_a {
+                    max_a = av;
+                    arg_a = (i, j);
+                }
+            }
+        }
+        let mut max_b = 0.0f64;
+        let mut arg_b = 0usize;
+        for i in 0..self.n {
+            if self.b[i].abs() > max_b {
+                max_b = self.b[i].abs();
+                arg_b = i;
+            }
+        }
+        let mut max_x = 0.0f64;
+        let mut arg_x = 0usize;
+        for i in 0..self.n {
+            if self.rhs[i].abs() > max_x {
+                max_x = self.rhs[i].abs();
+                arg_x = i;
+            }
+        }
+        eprintln!(
+            "NIDBG fail result={result:?} iterno={} max_iter={max_iter} noncon={} stage={} init_guess={}\n\
+             NIDBG   stage: 1=refactor 2=factor-after-refactor 3=factor 4=solve-nonfinite\n\
+             NIDBG   max|A|={max_a:e} at ({}, {}) [{} vs {}]; max|b|={max_b:e} at row {} [{}]; max|rhs(last solve)|={max_x:e} at row {} [{}]",
+            self.iters,
+            self.noncon,
+            self.dbg_fail_stage,
+            self.dbg_init_guess,
+            arg_a.0,
+            arg_a.1,
+            row(arg_a.0),
+            row(arg_a.1),
+            arg_b,
+            row(arg_b),
+            arg_x,
+            row(arg_x),
+        );
+        eprintln!(
+            "NIDBG   deriv-collapse trial={} total={} inf={} nan={} lines={:?}",
+            self.dbg_deriv_collapse_trial,
+            self.dbg_deriv_collapse_total,
+            self.dbg_deriv_collapse_inf,
+            self.dbg_deriv_collapse_nan,
+            self.dbg_deriv_collapse_lines,
+        );
+        for &(it, dx, r, ex, er) in &self.dbg_profile {
+            eprintln!(
+                "NIDBG   iter={it} max_dx={dx:e} at row {} [{}]; excess={ex:e} at row {} [{}]",
+                r,
+                row(r),
+                er,
+                row(er)
+            );
+        }
+        // Column structure of the loaded (factored) matrix: which variable
+        // lost all its coupling. A column with no nonzero finite entry is
+        // the exact-zero pivot (structural singularity); inf/NaN entries
+        // point at an overflow stamp. Empty lists => the matrix is
+        // structurally healthy and the singularity is rank deficiency from
+        // elimination (ill-conditioning), not a zero column.
+        let la = self.loaded_a_with_diag();
+        let ncol = la.n();
+        let mut zero_cols: Vec<String> = Vec::new();
+        let mut nan_cols: Vec<String> = Vec::new();
+        let mut inf_cols: Vec<String> = Vec::new();
+        for j in 0..ncol {
+            let mut n_nan = 0usize;
+            let mut n_inf = 0usize;
+            let mut n_fin = 0usize;
+            for i in 0..ncol {
+                let v = la.get(i, j);
+                if v.is_nan() {
+                    n_nan += 1;
+                } else if v.is_infinite() {
+                    n_inf += 1;
+                } else if v != 0.0 {
+                    n_fin += 1;
+                }
+            }
+            if n_fin == 0 && n_inf == 0 {
+                if n_nan > 0 {
+                    nan_cols.push(row(j));
+                } else {
+                    zero_cols.push(row(j));
+                }
+            }
+            if (n_inf > 0 || n_nan > 0) && inf_cols.len() < 20 {
+                inf_cols.push(format!("{}(inf={} nan={})", row(j), n_inf, n_nan));
+            }
+        }
+        eprintln!(
+            "NIDBG   colscan zero=[{:?}] nan=[{:?}] inf/nan={:?}",
+            zero_cols, nan_cols, inf_cols
+        );
+        // The conv-failing rows of the last iteration (the tolerance
+        // excess |dx| − tol, descending): the dominant-dx profile hides the
+        // low-voltage rows that actually keep the test from passing.
+        let mut rows: Vec<(f64, usize)> = (0..self.n).map(|i| (excess(i), i)).collect();
+        rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        for &(ex, i) in rows.iter().take(12) {
+            let new = self.rhs[i];
+            let old = self.rhs_old[i];
+            eprintln!(
+                "NIDBG   convfail row {} [{}]: dx={:e} excess={:e} old={:e} new={:e}",
+                i,
+                row(i),
+                (new - old).abs(),
+                ex,
+                old,
+                new
+            );
         }
     }
 
@@ -98,6 +267,13 @@ impl NonlinearCircuit {
     /// protocol; at most `max_iter + 1` solves (the limit is checked after
     /// the solve).
     pub(super) fn niiter(&mut self, max_iter: i32) -> NiResult {
+        // R24 diagnostic (gated, temporary): per-iteration Newton profile.
+        let dbg = std::env::var_os("RGSPICE_TRAN_DEBUG").is_some();
+        if dbg {
+            self.dbg_profile.clear();
+            self.dbg_fail_stage = 0;
+            self.dbg_deriv_collapse_trial = 0;
+        }
         // An expression-evaluation error from an earlier pass aborts
         // every further pass (the ladders too).
         if self.eval_error.is_some() {
@@ -117,6 +293,14 @@ impl NonlinearCircuit {
             return NiResult::Converged;
         }
         let mut iterno: i64 = 0;
+        if dbg {
+            // The trial's initial guess: `rhs_old` before the first load.
+            self.dbg_init_guess = self
+                .rhs_old
+                .iter()
+                .map(|v| v.abs())
+                .fold(0.0f64, f64::max);
+        }
         loop {
             self.noncon = 0;
             self.load();
@@ -130,10 +314,48 @@ impl NonlinearCircuit {
             }
             if let Err(()) = self.factorize_and_solve() {
                 self.iters = iterno;
+                if dbg {
+                    self.dbg_report(NiResult::Singular, max_iter);
+                }
                 return NiResult::Singular;
+            }
+            if dbg {
+                let mut max_dx = 0.0f64;
+                let mut argmax = 0usize;
+                let mut top_ex = f64::NEG_INFINITY;
+                let mut arg_ex = 0usize;
+                let volt_rows = self.n_ext + self.n_prime;
+                for i in 0..self.n {
+                    let d = (self.rhs[i] - self.rhs_old[i]).abs();
+                    if d > max_dx {
+                        max_dx = d;
+                        argmax = i;
+                    }
+                    let old = self.rhs_old[i];
+                    let new = self.rhs[i];
+                    let tol = self.reltol * old.abs().max(new.abs())
+                        + if i < volt_rows {
+                            self.vntol
+                        } else {
+                            self.abstol
+                        };
+                    let ex = d - tol;
+                    if ex > top_ex {
+                        top_ex = ex;
+                        arg_ex = i;
+                    }
+                }
+                self.dbg_profile
+                    .push((iterno, max_dx, argmax, top_ex, arg_ex));
+                if self.dbg_profile.len() > 200 {
+                    self.dbg_profile.remove(0);
+                }
             }
             if iterno > i64::from(max_iter) {
                 self.iters = iterno;
+                if dbg {
+                    self.dbg_report(NiResult::IterLim, max_iter);
+                }
                 return NiResult::IterLim;
             }
             let converged = if self.noncon == 0 && iterno != 1 {

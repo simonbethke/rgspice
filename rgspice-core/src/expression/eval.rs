@@ -115,9 +115,12 @@ fn eval_inner(n: &Node, env: &Env<'_>) -> Result<f64, ExpressionError> {
                     if args.len() != 2 {
                         return error("PWRS takes 2 arguments".into());
                     }
-                    // Contract divergence: signed power without the C
-                    // compat-mode NaN/HUGE path for negative bases.
-                    pt_pwr(arg(0)?, arg(1)?)
+                    // TEMPORARY R24 root-cause experiment (revert after):
+                    // replicate the C deck's `.func pwrs(x,a){sgn(x)*pow(x,a)}`
+                    // (sgn·PTpower, 0 for a negative base with a non-quasi-
+                    // integer exponent) to test whether the pwrs-semantics
+                    // divergence causes the stiff-trial Newton blow-up.
+                    pt_sgn(arg(0)?) * pt_power(arg(0)?, arg(1)?)
                 }
                 "POW" => {
                     if args.len() != 2 {

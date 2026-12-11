@@ -77,6 +77,8 @@ struct CapState {
     /// Initial voltage `ic=` (never parsed in rgspice, so 0) or the `.ic`
     /// node voltage (`CAPgetic`, uic only); the `MODEINITTRAN` seed.
     init_cond: f64,
+    /// Device name (R24 TRUNCDBG diagnostic).
+    name: String,
 }
 
 /// One inductor of the transient run (C `INDinstance` state).
@@ -91,6 +93,8 @@ struct IndState {
     volt: usize,
     /// Initial current `ic=` (never parsed in rgspice, so 0).
     init_cond: f64,
+    /// Device name (R24 TRUNCDBG diagnostic).
+    name: String,
 }
 
 /// One `V`/`I` source of the transient run (C `VSRCinstance`/`ISRCinstance`).
@@ -211,6 +215,16 @@ pub(crate) struct TranRun {
     warnings: Vec<String>,
 }
 
+/// R24 diagnostic (temporary): the `CKTterr` components of one C/L state
+/// (the binding-state log in `ckt_trunc`).
+struct TerrDetail {
+    del: f64,
+    tol: f64,
+    volt_tol: f64,
+    charge_tol: f64,
+    diff0: f64,
+}
+
 impl TranRun {
     /// Build the run state from the netlist. `ext_idx` maps the external
     /// node names to their row indices, `branch_full` the branch slots in
@@ -252,6 +266,7 @@ impl TranRun {
                             q,
                             ccap: q + 1,
                             init_cond: 0.0,
+                            name: el.name.clone(),
                         });
                         n_caps += 1;
                     }
@@ -266,6 +281,7 @@ impl TranRun {
                             flux,
                             volt: flux + 1,
                             init_cond: 0.0,
+                            name: el.name.clone(),
                         });
                         n_inds += 1;
                     }
@@ -701,18 +717,52 @@ impl TranRun {
     /// circuit without C/L doubles the step.
     fn ckt_trunc(&self) -> f64 {
         let mut timetemp = f64::MAX;
-        for c in &self.caps {
-            timetemp = timetemp.min(self.ckt_terr(c.q, c.ccap));
+        let mut bind: Option<(usize, TerrDetail)> = None;
+        for (i, c) in self.caps.iter().enumerate() {
+            let d = self.ckt_terr(c.q, c.ccap);
+            if d.del < timetemp {
+                timetemp = d.del;
+                bind = Some((i, d));
+            }
         }
-        for l in &self.inds {
-            timetemp = timetemp.min(self.ckt_terr(l.flux, l.volt));
+        for (i, l) in self.inds.iter().enumerate() {
+            let d = self.ckt_terr(l.flux, l.volt);
+            if d.del < timetemp {
+                timetemp = d.del;
+                bind = Some((self.caps.len() + i, d));
+            }
+        }
+        // R24 diagnostic (temporary): the binding state of the truncation
+        // estimate — which C/L limits the step and with which components.
+        if std::env::var_os("RGSPICE_TRUNC_DEBUG").is_some() {
+            if let Some((i, d)) = bind {
+                let name = if i < self.caps.len() {
+                    self.caps[i].name.as_str()
+                } else {
+                    self.inds[i - self.caps.len()].name.as_str()
+                };
+                eprintln!(
+                    "TRUNCDBG bind={} (caps={}, {}, name={}) timetemp={:.6e} delta={:.6e} tol={:.6e} volttol={:.6e} chargetol={:.6e} diff0={:.6e} order={}",
+                    i,
+                    if i < self.caps.len() { "cap" } else { "ind" },
+                    i,
+                    name,
+                    timetemp,
+                    self.delta,
+                    d.tol,
+                    d.volt_tol,
+                    d.charge_tol,
+                    d.diff0,
+                    self.order
+                );
+            }
         }
         (2.0 * self.delta).min(timetemp)
     }
 
     /// `CKTterr` (`cktterr.c:13-78`) for one C/L state (`q` = the charge
     /// slot, `ccap` = the companion slot).
-    fn ckt_terr(&self, q: usize, ccap: usize) -> f64 {
+    fn ckt_terr(&self, q: usize, ccap: usize) -> TerrDetail {
         let s0 = &self.states[0];
         let s1 = &self.states[1];
         let volttol = self.abstol + self.reltol * s0[ccap].abs().max(s1[ccap].abs());
@@ -758,7 +808,13 @@ impl TranRun {
             o if o > 3 => del = (del.ln() / f64::from(o)).exp(),
             _ => {}
         }
-        del
+        TerrDetail {
+            del,
+            tol,
+            volt_tol: volttol,
+            charge_tol: chargetol,
+            diff0: diff[0],
+        }
     }
 
     /// `NIcomCof` (`nicomcof.c:32-122`): the integration coefficients of
@@ -1091,6 +1147,41 @@ pub(crate) fn run(
             nc.phase = Phase::Float;
             let itl4 = tran_ref(&nc)?.itl4;
             let result = nc.niiter(itl4);
+            // TEMPORARY R24 root-cause diagnostic (gated, remove before finish):
+            // per-trial time/delta/outcome/eval-error around the collapse.
+            if std::env::var_os("RGSPICE_TRAN_DEBUG").is_some() {
+                let (t, d, od, ee, bad) = {
+                    let tr = tran_ref(&nc)?;
+                    (
+                        tr.time,
+                        tr.delta,
+                        old_delta,
+                        nc.eval_error
+                            .as_ref()
+                            .map(|e| format!("{} @line {:?}", e.message, e.line)),
+                        nc.rhs.iter().any(|v| v.is_nan() || v.is_infinite()),
+                    )
+                };
+                eprintln!(
+                    "TRANDBG t={t} delta={d:e} old_delta={od:e} result={result:?} eval_err={ee:?} rhs_bad={bad}"
+                );
+                // R24 step 1: Newton convergence order on converged trials —
+                // the per-iteration max_dx sequence (quadratic decay
+                // dx_{k+1} ~ c*dx_k^2 vs. a constant ratio indicates a
+                // Jacobian that does not match the residual).
+                if matches!(result, NiResult::Converged) && !nc.dbg_profile.is_empty() {
+                    let dxs: Vec<String> = nc
+                        .dbg_profile
+                        .iter()
+                        .map(|&(_, dx, _, _, _)| format!("{dx:.3e}"))
+                        .collect();
+                    eprintln!(
+                        "CONVPROF t={t} iters={} dx=[{}]",
+                        nc.dbg_profile.len(),
+                        dxs.join(",")
+                    );
+                }
+            }
 
             // The post-NIiter state handling (`dctran.c:793-799`).
             {

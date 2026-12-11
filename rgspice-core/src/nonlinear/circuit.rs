@@ -100,6 +100,29 @@ pub(crate) struct NonlinearCircuit {
     pub(super) tran_op: bool,
     /// `uic` on the `.tran` line (the `niiter` short-circuit gate).
     pub(super) uic: bool,
+    /// R24 diagnostic (gated by `RGSPICE_TRAN_DEBUG`, temporary): the
+    /// per-iteration Newton profile of the current `niiter` call —
+    /// `(iterno, max |rhs − rhs_old|, argmax row, top conv-excess, excess
+    /// row)` for the last iterations.
+    pub(super) dbg_profile: Vec<(i64, f64, usize, f64, usize)>,
+    /// R24 diagnostic (temporary): the failed stage of the last
+    /// `factorize_and_solve` — 0 none, 1 refactor, 2 factor-after-refactor,
+    /// 3 factor (fresh), 4 non-finite solve.
+    pub(super) dbg_fail_stage: u8,
+    /// R24 diagnostic (temporary): `max |rhs_old|` at the start of the
+    /// current `niiter` call — the trial's initial-guess magnitude (the
+    /// previous accepted solution).
+    pub(super) dbg_init_guess: f64,
+    /// R24 diagnostic (temporary): derivative-evaluation collapses —
+    /// `load_expressions` folds a failing Jacobian-AST evaluation to 0.0.
+    /// Run total, count of the current `niiter` call, split by error kind
+    /// (C aborts the trial on +inf but stamps NaN silently), and a
+    /// per-netlist-line histogram.
+    pub(super) dbg_deriv_collapse_total: u64,
+    pub(super) dbg_deriv_collapse_trial: u64,
+    pub(super) dbg_deriv_collapse_inf: u64,
+    pub(super) dbg_deriv_collapse_nan: u64,
+    pub(super) dbg_deriv_collapse_lines: std::collections::HashMap<u32, u64>,
     /// Bench timing breakdown (test builds only).
     #[cfg(test)]
     pub(super) bench: BenchCounters,
@@ -452,6 +475,14 @@ impl NonlinearCircuit {
             tran,
             tran_op: false,
             uic: false,
+            dbg_profile: Vec::new(),
+            dbg_fail_stage: 0,
+            dbg_init_guess: 0.0,
+            dbg_deriv_collapse_total: 0,
+            dbg_deriv_collapse_trial: 0,
+            dbg_deriv_collapse_inf: 0,
+            dbg_deriv_collapse_nan: 0,
+            dbg_deriv_collapse_lines: std::collections::HashMap::new(),
             #[cfg(test)]
             bench: BenchCounters::default(),
         })
@@ -557,7 +588,22 @@ impl NonlinearCircuit {
             // (see the `ExpressionState::jacs` doc comment).
             let mut jsum = 0.0; // Σ J_k·v_k_old
             for (k, d) in x.jacs.iter() {
-                let j = eval_expression(d, rhs_old, &self.node_names).unwrap_or(0.0);
+                // R24 diagnostic (temporary): count the collapses instead of
+                // folding silently (see the `dbg_deriv_collapse_*` fields).
+                let j = match eval_expression(d, rhs_old, &self.node_names) {
+                    Ok(j) => j,
+                    Err(e) => {
+                        self.dbg_deriv_collapse_total += 1;
+                        self.dbg_deriv_collapse_trial += 1;
+                        if e.msg.contains("NaN") {
+                            self.dbg_deriv_collapse_nan += 1;
+                        } else {
+                            self.dbg_deriv_collapse_inf += 1;
+                        }
+                        *self.dbg_deriv_collapse_lines.entry(x.line).or_insert(0) += 1;
+                        0.0
+                    }
+                };
                 jsum += j * rhs_old[*k];
                 if x.is_v {
                     if let Some(jr) = x.branch {
