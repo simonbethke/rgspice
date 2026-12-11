@@ -2636,9 +2636,10 @@ All in `rgspice-core` unit tests (`collect_*`). All solved netlists include
   A deck with and without the `K` line(s) produces **identical** results.
 - A `K` device has no nodes and no branch current: it adds nothing to the
   reference-node check and emits **no `i(<name>)` waveform**.
-- The mutual inductance `M = k·√(L1·L2)` is only needed for transient
-  (not implemented in rgspice); resolved reference indices are not stored —
-  the post-pass resolution is validation-only.
+- The mutual inductance `M = k·√(L1·L2)` matters only in transient and is
+  stamped there ("S3 — mutual inductance stamp"); the post-pass resolution
+  is validation-only, and the `.tran` run build resolves the references
+  again for the stamp (R21).
 
 ### `k` range (user decision 2026-12-05)
 
@@ -2651,8 +2652,9 @@ All in `rgspice-core` unit tests (`collect_*`). All solved netlists include
   the strict-error variant.
 - C's other warning-only checks (non-positive-definite coupling system,
   duplicate K for one inductor pair, incomplete coupling sets) do not
-  apply: there is no stamp, and several K lines may reference the same
-  inductor without complaint.
+  apply: there is no `.op` stamp, and several K lines may reference the
+  same inductor without complaint (in `.tran` the stamps simply add —
+  "S3 — mutual inductance (`K`) stamp").
 
 ### Errors
 
@@ -2680,9 +2682,9 @@ flattening, so body-K lines bind to the body's renamed inductors.
 ### Out of scope
 
 - Self-coupling (`K1 L1 L1 <k>`) is accepted (no effect in `.op`).
-- Transient stamping of the pairwise relation `v1 = L1·di1/dt + M·di2/dt` —
-  rgspice has no transient; R16 stores the name list as-is (no pairwise
-  expansion at parse time, the coupling is validation-only anyway).
+- ~~Transient stamping of the pairwise relation~~ — implemented (R21,
+  "S3 — mutual inductance stamp"); R16 still stores the name list as-is
+  (the pairwise expansion happens at `.tran` run build, not at parse time).
 
 ### R11 — required test cases
 
@@ -2762,16 +2764,17 @@ coupling coefficient at a value position, all tokens before it are inductor
 **names** (2 or more; at least 3 tokens total). This matches LTspice
 (`Kxxx L1 L2 [L3 …] <k>`) and unblocks the webspice `Lumex.asc` lines
 `K1 L1 L2 L5 1` / `K2 L3 L4 L6 1`. C expands the list pairwise
-(`inpcom.c:7129-7161`); rgspice stores the **name list as-is** — the K
-device is validation-only (no stamp in `.op`, "R11" above), so pairwise
-expansion at parse time would buy nothing and is deferred with transient.
+(`inpcom.c:7129-7161`); rgspice stores the **name list as-is** — in `.op`
+the K device is validation-only (no stamp, "R11" above), and the pairwise
+expansion happens at `.tran` run build ("S3 — mutual inductance stamp",
+R21), not at parse time.
 Data model: `Mutual { name, inds: Vec<String>, k }` (was `ind_a`/`ind_b`).
 Duplicate inductor names **within one K line** are rejected (user decision,
 open question in `docs/open-tasks.md` R16): `<name>: duplicate inductor
 reference '<ind>'`, checked in pass 2b **after** the `k` value/range check
 (so `K1 L1 L1 1.5` still reports the range error first). All other R11
 rules are unchanged: forward references, the −1..1 range with the strict
-error, no stamp, no waveform.
+error, no `.op` stamp, no waveform.
 
 Behavior changes vs. the R11 two-name form (recorded, tests updated):
 - `K1 L1 L2` (`k` missing) now fails as `invalid value 'L2'` (last-token
@@ -3210,6 +3213,41 @@ Inductor stamp (C: `indload.c:38-50,93-127`): the branch row is
   with uic; `state1[flux]` copied in the first `MODEINITTRAN` iteration —
   `indload.c:104-107`).
 
+### S3 — mutual inductance (`K`) stamp
+
+`K` devices stamp **only in `.tran` loads** (R21; C `indload.c:52-83`,
+`muttemp.c:56`, pairwise expansion `inpcom.c:7124-7161`). The `.op` and
+the pre-tran op stay stamp-free ("R11" — in C `CKTag[0]` = 0 there, so the
+mutual contribution is zero anyway).
+
+- **Pairwise expansion at run build**: `K<name> <L1> <L2> … <Ln> <k>`
+  creates **all unordered pairs** `(i<j)` of the listed inductors (C
+  expands a multi-inductor `K` line into two-inductor equivalents,
+  `inpcom.c:7124-7161`); each pair gets
+  `M = k·√(|Li·Lj|)` (C `muttemp.c:56`: `MUTfactor = k·sqrt(fabs(L1·L2))`).
+  rgspice does not expand at parse time (R16 stores the name list as-is);
+  the pairs are materialized when the `.tran` run state is built.
+- **Off-diagonal stamp**, every `.tran` load (C `indload.c:80-81`): for
+  each pair with branch slots `br1`/`br2`, `A[br1][br2] −= M·ag[0]` and
+  `A[br2][br1] −= M·ag[0]` (`ag[0]` = `CKTag[0]` of the current step). The
+  inductor branch rows themselves are unchanged; the matrix is rebuilt from
+  the base each trial, so the stamp is per-load.
+- **Flux seed**, every `.tran` load (C `indload.c:61-78`): each inductor's
+  flux state receives, from every pair it participates in,
+  `flux_n_i += M·i_other(previous iterate)` — the pair partner's branch
+  current from `rhs_old` (not the stamped companion). Under the `uic`
+  first-step window the partner's `initCond` is used instead (always 0 in
+  rgspice — device `ic=` is not parsed). The mutual terms read `rhs_old`
+  only, so the per-inductor seeding order is irrelevant (as in C).
+- **Duplicate pairs** (two `K` lines coupling the same pair): stamps and
+  flux seeds simply add (C warns "duplicate K instances"; rgspice does not,
+  consistent with R11's "C's other warning-only checks do not apply").
+- Self-coupling within one `K` line cannot occur (R16 rejects duplicate
+  names in a line); a `K` line may reference the same inductor as another
+  `K` line without complaint.
+- The mutual flux contributions enter the truncation error automatically
+  (`CKTterr` runs on the flux states) — no separate handling.
+
 ### S3 — first-step history (initial conditions)
 
 The first tran step seeds the C/L history as follows (the mechanism: the
@@ -3289,16 +3327,16 @@ Per timepoint (`dctran.c:541-668`):
 8. **Nonconvergence** (`:806-834`): `time −= delta`; `delta /= 8`;
    `rhsOld ← rhsAccepted` (NEWRETRY, `:815-826`); order = 1 (`:834`);
    if firsttime the mode returns to `MODEINITTRAN` (`:831-832`). Retry.
-    An expression-source evaluation error takes the same path: C's
-    `NIiter` returns a load error immediately (`niiter.c:74-84`) and
-    carries no error state between calls, so every retry re-evaluates
-    the expressions from the restored accepted state. A transient
-    out-of-range evaluation (a Newton iterate leaving a `LOG`/`SQRT`
-    domain while the accepted solution stays inside it) therefore
-    recovers with a smaller step; only a persistent breakdown runs down
-    to the two-strikes rule. rgspice clears its `eval_error` before
-    every `.tran` trial for the same reason. The pre-tran op and the
-    `.op` chain return the evaluation error directly instead.
+   An expression-source evaluation error takes the same path: C's
+   `NIiter` returns a load error immediately (`niiter.c:74-84`) and
+   carries no error state between calls, so every retry re-evaluates
+   the expressions from the restored accepted state. A transient
+   out-of-range evaluation (a Newton iterate leaving a `LOG`/`SQRT`
+   domain while the accepted solution stays inside it) therefore
+   recovers with a smaller step; only a persistent breakdown runs down
+   to the two-strikes rule. rgspice clears its `eval_error` before
+   every `.tran` trial for the same reason. The pre-tran op and the
+   `.op` chain return the evaluation error directly instead.
 9. **Truncation check** (`:862-928`, see below); accepted points advance
    to the next timepoint.
 10. **Two-strikes** (`:992-1007`): if `delta ≤ delmin`: first strike
@@ -3457,3 +3495,6 @@ All in `rgspice-core` (`.tran` analyses), except where noted:
 | 20 | `tran_op_unchanged` | existing S1/S2 `.op` decks (incl. functional sources) | byte-identical results to the pre-S3 outputs (regression guard) |
 | 21 | `tran_tstep_zero_default` | RC + `.tran 0 10u 5u` | parse substitutes `tstep == tstop/1000` exactly; the run completes; `times[0] >= 5u` (Tstart gating unchanged); `v(2)` follows the analytic RC curve (the default produces a working run) |
 | 22 | `tran_expr_domain_error_recovers` | stiff-L kickback deck: `V1 bp 0 320`; `L1 bp p 1600 Rser=10`; `G1 p k VALUE={1.2e-3·POW(V(g,k)+2.01,1.5)·(1+V(p,k)/250+1e-12·LOG(V(p,k)+150000))}`; `Rk k 0 150`; `Ck k 0 1000u`; `V2 g 0 PULSE(-2 0 0 1u 1u 20m 40m)`; `.tran 100u 0.2 0` — the `LOG` term leaves its domain on a single Newton iterate during the kickback (the accepted solution stays inside: min argument ≈ 2.2 kV) | the run completes to `tstop` (the retry re-evaluates from the accepted state and converges with a smaller step — "S3 — step control" item 8); all waveforms finite. The pre-fix sticky-`eval_error` behavior ended this deck with `timestep too small` |
+| 23 | `tran_mutual_series_rl_analytic` (R21) | `V1 1 0 5`; `R1 1 2 1k`; `L1 2 3 1m`; `L2 3 0 1m`; `K1 L1 L2 1`; `.tran 100n 2u uic` | series-aiding pair: total `L1+L2+2M = 4 mH`; `i(L1)` follows `5 mA·(1 − e^(−t/4 µs))` at the sample points (tolerance 1e-6 A). The same deck without the `K` line gives `τ = 2 µs` — the K line doubles the time constant (the stamp and the mutual flux seed both matter) |
+| 24 | `tran_mutual_multi_line_pairwise` (R21) | three 1 mH inductors in series (`L1 2 3`, `L2 3 4`, `L3 4 0`), `K1 L1 L2 L3 1`, same `V1`/`R1`, `.tran 100n 3u uic` | all three pairs stamped: total `3L + 6M = 9 mH`; `i(L1)` follows `5 mA·(1 − e^(−t/9 µs))` (a dropped pair would change τ; the Lumex `K1 L1 L2 L5 1` shape) |
+| 25 | `tran_mutual_couples_secondary` (R21) | `V1 1 0 5`; `R1 1 2 100`; `L1 2 0 1m`; `L2 3 0 1m`; `R2 3 0 1k`; `K1 L1 L2 1`; `.tran 100n 100u uic` | 1:1 coupled windings (`k=1`, `L1=L2` ⇒ `v(3) = v(2)`): `v(3)` jumps to ≈ 4.5 V (reflected load) and decays to < 0.1 V; the same deck **without** the `K` line keeps `v(3) ≡ 0` (isolated, undriven secondary — the Lumex `v(OUT1)`/`v(OUT2)` symptom) |

@@ -811,3 +811,112 @@ fn tran_expr_domain_error_recovers() {
     );
     assert!(vp.iter().cloned().fold(0.0f64, f64::max) < 150000.0);
 }
+
+/// #23 — R21: the series-aiding coupled pair. `K1 L1 L2 1` (M = L) makes
+/// the total inductance `L1 + L2 + 2M = 4 mH`, so from the uic zero state
+/// the current follows `5 mA·(1 − e^(−t/4µs))`; without the `K` line the
+/// pair is decoupled and τ = 2 µs. Both the off-diagonal stamp and the
+/// mutual flux seed are exercised (`netlist-subset.md` "S3 — mutual
+/// inductance (`K`) stamp").
+#[test]
+fn tran_mutual_series_rl_analytic() {
+    let lines = [
+        ".tran 100n 2u uic",
+        "V1 1 0 5",
+        "R1 1 2 1k",
+        "L1 2 3 1m",
+        "L2 3 0 1m",
+    ];
+    // With the coupling: τ = (L1 + L2 + 2M)/R = 4 µs.
+    let mut with_k = lines.to_vec();
+    with_k.push("K1 L1 L2 1");
+    let r = simulate(&nl(&with_k)).unwrap();
+    assert!(r.times[0] > 0.0, "uic: t = 0 not dumped");
+    let il1 = pts(&r, "i(L1)");
+    let il2 = pts(&r, "i(L2)");
+    for (t, i) in r.times.iter().zip(il1) {
+        let analytic = 5e-3 * (1.0 - (-t / 4e-6).exp());
+        assert!(
+            (i - analytic).abs() <= 1e-6,
+            "t={t}: i(L1)={i}, analytic={analytic}"
+        );
+    }
+    // The series pair carries the same current in both windings.
+    for (a, b) in il1.iter().zip(il2) {
+        assert!((a - b).abs() <= 1e-9, "i(L1)={a}, i(L2)={b}");
+    }
+    // Without the K line: τ = (L1 + L2)/R = 2 µs — the coupling doubled
+    // the time constant.
+    let r_nc = simulate(&nl(&lines)).unwrap();
+    let il1_nc = pts(&r_nc, "i(L1)");
+    for (t, i) in r_nc.times.iter().zip(il1_nc) {
+        let analytic = 5e-3 * (1.0 - (-t / 2e-6).exp());
+        assert!(
+            (i - analytic).abs() <= 1e-6,
+            "no-K: t={t}: i(L1)={i}, analytic={analytic}"
+        );
+    }
+}
+
+/// #24 — R21: the multi-inductor `K` line (the Lumex `K1 L1 L2 L5 1`
+/// shape) stamps **all** unordered pairs: three 1 mH windings in series
+/// with `K1 L1 L2 L3 1` give `3L + 6M = 9 mH`, τ = 9 µs. A dropped pair
+/// (τ = 4 µs) or no stamp at all (τ = 3 µs) would miss the analytic curve.
+#[test]
+fn tran_mutual_multi_line_pairwise() {
+    let r = simulate(&nl(&[
+        ".tran 100n 3u uic",
+        "V1 1 0 5",
+        "R1 1 2 1k",
+        "L1 2 3 1m",
+        "L2 3 4 1m",
+        "L3 4 0 1m",
+        "K1 L1 L2 L3 1",
+    ]))
+    .unwrap();
+    let il1 = pts(&r, "i(L1)");
+    for (t, i) in r.times.iter().zip(il1) {
+        let analytic = 5e-3 * (1.0 - (-t / 9e-6).exp());
+        assert!(
+            (i - analytic).abs() <= 1e-6,
+            "t={t}: i(L1)={i}, analytic={analytic}"
+        );
+    }
+}
+
+/// #25 — R21: the coupled secondary is driven. 1:1 windings (`k = 1`,
+/// `L1 = L2` ⇒ `v(3) = v(2)`): with the `K` line `v(3)` jumps to ≈ 4.5 V
+/// (the reflected load at the first step) and decays to 0 with the
+/// magnetizing time constant (≈ 11 µs); without it the isolated secondary
+/// stays at 0 V forever — the Lumex `v(OUT1)`/`v(OUT2)` symptom.
+#[test]
+fn tran_mutual_couples_secondary() {
+    let lines = [
+        ".tran 100n 100u uic",
+        "V1 1 0 5",
+        "R1 1 2 100",
+        "L1 2 0 1m",
+        "L2 3 0 1m",
+        "R2 3 0 1k",
+    ];
+    let mut with_k = lines.to_vec();
+    with_k.push("K1 L1 L2 1");
+    let r = simulate(&nl(&with_k)).unwrap();
+    let v3 = pts(&r, "v(3)");
+    // The first sample sits at the reflected-load value 5·1k/(100+1k)
+    // ≈ 4.5 V (the windings force v(3) = v(2) = 5 − 100·i(1→2)).
+    assert!(
+        v3[0] > 4.0 && v3[0] < 5.0,
+        "v(3)[0]={} (expected ≈ 4.5)",
+        v3[0]
+    );
+    // The 100 µs run covers ≈ 9 magnetizing time constants: settled.
+    let last = v3[v3.len() - 1];
+    assert!(last.abs() < 0.05, "v(3) end={last}");
+    // Without the K line the secondary loop is isolated: v(3) ≡ 0.
+    let r_nc = simulate(&nl(&lines)).unwrap();
+    let v3_nc = pts(&r_nc, "v(3)");
+    for v in v3_nc {
+        assert!(v.abs() < 1e-9, "no-K: v(3)={v}");
+    }
+}

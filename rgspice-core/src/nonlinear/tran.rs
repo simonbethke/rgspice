@@ -103,6 +103,22 @@ struct SrcState {
     cur_value: f64,
 }
 
+/// One mutual-inductance pair of the transient run (C `MUTinstance` after
+/// the pairwise expansion, R21; `netlist-subset.md` "S3 — mutual
+/// inductance (`K`) stamp").
+struct MutState {
+    /// Branch slot (full index) of the first inductor.
+    br1: usize,
+    /// Branch slot (full index) of the second inductor.
+    br2: usize,
+    /// Index of the first inductor in `TranRun::inds`.
+    i1: usize,
+    /// Index of the second inductor in `TranRun::inds`.
+    i2: usize,
+    /// Mutual inductance `M = k·√(|L1·L2|)` (C `muttemp.c:56`).
+    m: f64,
+}
+
 /// One `.ic` pair keyed by node name.
 struct IcPin {
     /// The pinned node (external index).
@@ -118,6 +134,9 @@ pub(crate) struct TranRun {
     // -- companion devices and sources (netlist order) --
     caps: Vec<CapState>,
     inds: Vec<IndState>,
+    /// The mutual-inductance pairs (R21), in netlist order of the `K`
+    /// lines, pairwise-expanded (C `inpcom.c:7124-7161`).
+    muts: Vec<MutState>,
     srcs: Vec<SrcState>,
     ic_pins: Vec<IcPin>,
     /// The state ring: `max(2, max_ord) + 2` buffers of length
@@ -189,6 +208,8 @@ impl TranRun {
         let mut caps = Vec::new();
         let mut inds = Vec::new();
         let mut srcs = Vec::new();
+        // Inductor name -> slot in `inds`, for the `K` pair resolution.
+        let mut ind_slot: HashMap<String, usize> = HashMap::new();
         // The state-ring slots are per device type (C `cktsetup.c:100-106`:
         // `DEVsetup` per type consumes slots from a running counter): all
         // caps first, then all inds — regardless of the netlist order of
@@ -219,6 +240,7 @@ impl TranRun {
                         let flux = 2 * n_caps_total + 2 * n_inds;
                         // The branch slot is always present for an `L`.
                         let br = branch_full[di].unwrap_or(0);
+                        ind_slot.insert(el.name.clone(), n_inds);
                         inds.push(IndState {
                             br,
                             ind: el.value,
@@ -254,6 +276,35 @@ impl TranRun {
                         });
                     }
                     ElementKind::R => {}
+                }
+            }
+        }
+        // The mutual pairs (R21): every `K` line expands pairwise (C
+        // `inpcom.c:7124-7161`: all unordered pairs `i<j` of the listed
+        // inductors), each pair getting `M = k·√(|L1·L2|)` (C
+        // `muttemp.c:56`). The references resolve by device name — the
+        // parse post-pass validated them, an unresolvable name is skipped
+        // defensively (such a deck never reaches the solve).
+        let mut muts = Vec::new();
+        for d in &circuit.devices {
+            let Device::Mutual(k) = d else {
+                continue;
+            };
+            let slots: Vec<usize> = k
+                .inds
+                .iter()
+                .filter_map(|n| ind_slot.get(n.as_str()).copied())
+                .collect();
+            for (a, &ia) in slots.iter().enumerate() {
+                for &ib in slots.get(a + 1..).unwrap_or(&[]) {
+                    let m = k.k * (inds[ia].ind * inds[ib].ind).abs().sqrt();
+                    muts.push(MutState {
+                        br1: inds[ia].br,
+                        br2: inds[ib].br,
+                        i1: ia,
+                        i2: ib,
+                        m,
+                    });
                 }
             }
         }
@@ -315,6 +366,7 @@ impl TranRun {
         Self {
             caps,
             inds,
+            muts,
             srcs,
             ic_pins,
             states: vec![vec![0.0; n_states]; n_buf],
@@ -475,7 +527,23 @@ impl TranRun {
                     b[n] += ceq;
                 }
             }
-            for l in self.inds.iter_mut() {
+            // The mutual flux-seed additions (R21; C `indload.c:61-78`):
+            // every pair adds `M·i(other)` from the previous iterate to
+            // each partner's flux (the uic first-step window uses the
+            // partner's `initCond`, always 0 in rgspice). The terms read
+            // `rhs_old` only, so the per-inductor order is irrelevant (as
+            // in C).
+            let mut flux_add = vec![0.0f64; self.inds.len()];
+            for mu in &self.muts {
+                let (v1, v2) = if init_tran && self.uic {
+                    (self.inds[mu.i1].init_cond, self.inds[mu.i2].init_cond)
+                } else {
+                    (rhs_old[self.inds[mu.i1].br], rhs_old[self.inds[mu.i2].br])
+                };
+                flux_add[mu.i1] += mu.m * v2;
+                flux_add[mu.i2] += mu.m * v1;
+            }
+            for (li, l) in self.inds.iter_mut().enumerate() {
                 // `indload.c:41-49`: the flux seed — `(L/m)·initCond` under
                 // `uic & MODEINITTRAN`, else `(L/m)·rhsOld[brEq]` (m = 1;
                 // `indinit.c` has no `DEVsetic`, so `initCond` is always 0).
@@ -483,12 +551,12 @@ impl TranRun {
                 // every tran load, the pre-tran op and `.op` excluded — so
                 // rgspice seeds on every load outside the pre-tran op (the
                 // contract's first-step history: the op solution for
-                // non-uic, 0 for uic).
+                // non-uic, 0 for uic). The mutual terms (R21) add on top.
                 let flux0 = if init_tran && self.uic {
                     l.ind * l.init_cond
                 } else {
                     l.ind * rhs_old[l.br]
-                };
+                } + flux_add[li];
                 self.states[0][l.flux] = flux0;
                 if init_tran {
                     self.states[1][l.flux] = flux0;
@@ -515,6 +583,15 @@ impl TranRun {
                 // the base matrix (`mna.rs`).
                 b[l.br] += veq;
                 a.add(l.br, l.br, -req);
+            }
+            // The mutual off-diagonal stamp (R21; C `indload.c:80-81`):
+            // `A[br1][br2] −= M·ag[0]` and `A[br2][br1] −= M·ag[0]`
+            // (`ag[0]` = `CKTag[0]` of the current step); the branch rows
+            // themselves are unchanged.
+            for mu in &self.muts {
+                let t = mu.m * self.ag[0];
+                a.add(mu.br1, mu.br2, -t);
+                a.add(mu.br2, mu.br1, -t);
             }
         }
 

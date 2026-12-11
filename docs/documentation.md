@@ -98,6 +98,19 @@ is the catalog of expected behavior per device family, plus netlists under
 
 ## Changelog
 
+- 2026-12-11 — R21: `K` mutual inductances are now stamped in `.tran`.
+  Multi-inductor `K` lines expand pairwise at `.tran` run build (C
+  `inpcom.c:7124-7161`), each pair getting `M = k·√(|Li·Lj|)` (C
+  `muttemp.c:56`); every `.tran` load stamps the off-diagonals
+  `A[br1][br2] −= M·ag[0]` (C `indload.c:80-81`) and seeds the fluxes with
+  the partner's previous-iterate current, `flux_i += M·rhs_old[br_j]` (C
+  `indload.c:71-77`). `.op` and the pre-tran op stay stamp-free (C
+  `CKTag[0]` = 0 there). Transformer decks (Lumex `K1 L1 L2 L5 1`) no
+  longer simulate decoupled. `netlist-subset.md`: new "S3 — mutual
+  inductance (`K`) stamp" + R11/R16 updates + test-table rows 23–25;
+  `open-tasks.md`: R21 entry; `spec.md`: the `K` row synced. New tests
+  `tran_mutual_series_rl_analytic` (#23), `tran_mutual_multi_line_pairwise`
+  (#24), `tran_mutual_couples_secondary` (#25).
 - 2026-12-11 — R20 root-cause fix: expression-evaluation errors during
   `.tran` are no longer sticky. A failed `f`-evaluation (e.g. `LOG`
   leaving its domain on a Newton iterate) used to poison every later

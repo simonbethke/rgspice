@@ -255,7 +255,7 @@ i(R2) = 0.001
 | `E` | VCVS (T1a) | `En n+ n- cpos cneg gain` | control **nodes**; `gain` dimensionless | `v(n+) − v(n−) = gain·(v(cpos) − v(cneg))`; adds a branch-current unknown; `i(En)` is that branch current |
 | `G` | VCCS (T1a) | `Gn n+ n- cpos cneg gain` | control **nodes**; `gain` in siemens | current `gain·(v(cpos) − v(cneg))` injected at `n+`; `i(Gn)` equals that current |
 | `F` | CCCS (T1a) | `Fn n+ n- cbr gain` | `cbr` = name of a declared `V`/`H`/`E` source; `gain` dimensionless | current `gain·i(cbr)` injected at `n+`; `i(Fn)` equals that current |
-| `K` | mutual inductance (R11/R16) | `Kn ind1 ind2 [ind3 …] <k>` | `ind1`/`ind2`/… = names of declared `L` devices, unique within the line (forward refs valid); `k` (last token) dimensionless, **−1 ≤ k ≤ 1** (value position, `.param` substitution applies) | **no stamp** — in DC the coupled inductors are shorts and the coupling contributes nothing (a deck with and without the `K` line gives identical results); no `i(Kn)` waveform |
+| `K` | mutual inductance (R11/R16/R21) | `Kn ind1 ind2 [ind3 …] <k>` | `ind1`/`ind2`/… = names of declared `L` devices, unique within the line (forward refs valid); `k` (last token) dimensionless, **−1 ≤ k ≤ 1** (value position, `.param` substitution applies) | in `.op`: **no stamp** (the coupled inductors are shorts; a deck with and without the `K` line gives identical results). In `.tran`: all unordered inductor pairs are coupled with `M = k·√(\|Li·Lj\|)` (off-diagonal stamp + mutual flux seed, R21); no `i(Kn)` waveform |
 
 Instance parameters: `m=` (multiplier, D/Q/S/J only — still rejected on
 R/C/L/V/I and on `H`/`E`/`G`/`F` lines, which accept only their fixed

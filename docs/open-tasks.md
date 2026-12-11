@@ -662,9 +662,10 @@ the end.
 **Status:** done (2026-12-05) — `k` range decision: **−1 ≤ k ≤ 1, error
 outside** (user decision; deliberate divergence from C's warn-only, recorded
 in `netlist-subset.md` "R11 — `K` mutual inductances"). No MNA stamp:
-rgspice has no transient, and C's `.op` mutual contribution is 0 anyway
-(`CKTag[0]` = 0 in DC) — results are identical with and without the `K`
-line; the scope item "stamp the 2×2 relation" is deferred with transient.
+rgspice had no transient at the time, and C's `.op` mutual contribution is 0
+anyway (`CKTag[0]` = 0 in DC) — results are identical with and without the
+`K` line. The scope item "stamp the 2×2 relation" was deferred with
+transient and is now implemented for `.tran` (R21, 2026-12-11).
 
 **Evidence:** The companion (webspice) netlist generator sees LTspice `K`
 lines (`K<n> <ind1> <ind2> <k>`, e.g. `K1 L1 L2 0.99`) for schematic
@@ -862,10 +863,10 @@ existing `unsupported parameter` errors for other `=`-tokens (e.g. on `C`/
 
 **Status:** done 2026-12-06 — `K<name> <ind1> <ind2> [<ind3> …] <k>` with
 variable-length name list (last token `k`), `Mutual.inds: Vec<String>`
-stored as-is (no pairwise expansion — K is validation-only in `.op`;
-expansion deferred with transient), duplicates within one line rejected
-after the `k` range check. Contract in `netlist-subset.md` "R16", tests
-`t16_*`.
+stored as-is (no pairwise expansion — K is validation-only in `.op`; the
+pairwise expansion happens at `.tran` run build, R21), duplicates within
+one line rejected after the `k` range check. Contract in
+`netlist-subset.md` "R16", tests `t16_*`.
 
 **Evidence:** The webspice `Lumex.asc` couples three inductors per winding
 pair via `!`-directive TEXTs (schematic lines 808/809): `K1 L1 L2 L5 1` and
@@ -877,10 +878,10 @@ Inductance": `K1 L1 L2 L3 L4 1.0` = 6 couplings). rgspice R11
 3 tokens (two inductor names + coefficient) and rejects the 4-token lines —
 2 errors in the browser `.op` run.
 
-**`.op` note:** `K` is parse/validate-only in rgspice (R11 recorded: no MNA
+**`.op` note:** `K` is parse/validate-only in `.op` (R11 recorded: no MNA
 stamp; in DC the inductors are shorts and C's mutual contribution is 0 —
 `CKTag[0]` = 0), so extending the syntax is cheap and cannot change `.op`
-results; stamping all pairwise M remains deferred with transient (R11).
+results; the pairwise stamping landed later with R21 (2026-12-11).
 
 **Scope:** parser: `K<name> <L1> <L2> [<L3> …] <k>` — two or more inductor
 names followed by the coupling coefficient in value position (last token);
@@ -1140,7 +1141,7 @@ schematic is expanded inline by the companion generator, so the Tstep
 error is the only one.)
 
 **LTspice reference:** LTspice **accepts `Tstep = 0`**. LTspice help
-(“.TRAN — Perform a Nonlinear Transient Analysis"): syntax
+(„.TRAN — Perform a Nonlinear Transient Analysis"): syntax
 `.tran <Tstep> <Tstop> [Tstart [dTmax]] [modifiers]`; Tstep „is the
 plotting increment for the waveforms but is also used as an initial
 step-size guess. LTspice uses waveform compression, so this parameter is
@@ -1248,8 +1249,8 @@ validation-only, „expansion deferred with transient"), so all these runs
 simulated the transformers **decoupled** — consistent with the K-removal
 variant changing nothing in rgspice. LTspice stamps all couplings and the
 deck succeeds with or without them, so the failure is not coupling-related.
-(The missing `K` stamp was itself a separate gap for physically faithful
-transformer runs — R11/R16.)
+(The missing `K` stamp was a separate gap for physically faithful
+transformer runs — closed by R21, 2026-12-11.)
 
 **Root cause (confirmed 2026-12-11):** rgspice's `eval_error` — set when
 an expression source's `f` evaluation fails (e.g. `LOG` leaving its
@@ -1301,6 +1302,43 @@ flux-state scaling in `CKTterr` (flux ~ 160 Wb on the 1600 H windings).
 an integration case; a smaller synthetic stiff-L deck as a unit case;
 existing `.tran` tests unchanged.
 
+## R21 — `K` mutual inductance stamping in `.tran` (feature, R11/R16 follow-up)
+
+**Status:** done (2026-12-11) — C-faithful stamping of the pairwise
+coupled-inductor relation in `.tran` loads; `.op`/pre-tran unchanged.
+
+**Evidence:** the `Lumex.asc` deck couples the output-transformer windings
+via `K1 L1 L2 L5 1` / `K2 L3 L4 L6 1` (k=1), but rgspice stamped `K`
+nowhere (`mna.rs` `Mutual(_) => {}`; R11/R16 recorded the stamp as „deferred
+with transient"), so the secondary side simulated undriven (`v(OUT1)`/
+`v(OUT2) = 0` in the R20 0.05 s run) — not physically faithful for any
+transformer deck.
+
+**Decisions / implementation (no C divergence — C is the model):**
+- Pairwise expansion at `.tran` run build (`TranRun::new`): `K<name> <L1>
+  … <Ln> <k>` → all unordered pairs `(i<j)`, each `M = k·√(|Li·Lj|)` (C
+  `inpcom.c:7124-7161` expansion, `muttemp.c:56` `MUTfactor`). The parse-time
+  data model (`Mutual.inds` as-is, R16) is unchanged.
+- Per `.tran` load (`tran.rs::load_hook`): off-diagonal stamp
+  `A[br1][br2] −= M·ag[0]`, `A[br2][br1] −= M·ag[0]` (C `indload.c:80-81`),
+  and the mutual flux seed `flux_i += M·rhs_old[br_other]` (C
+  `indload.c:71-77`; uic first-step window: partner `initCond`, always 0 in
+  rgspice). `.op` and the pre-tran op stay stamp-free (C `CKTag[0]` = 0
+  there; `mna.rs` unchanged).
+- Duplicate pairs across K lines add (C warns; rgspice stays silent per the
+  R11 decision that C's warning-only checks do not apply). References resolve
+  by device name (post-flattening, like the R11 post-pass); an unresolvable
+  name is skipped defensively — the post-pass rejects such decks before the
+  solve anyway.
+
+**Contract:** `netlist-subset.md` „S3 — mutual inductance (`K`) stamp";
+R11/R16 sections updated. **Tests:** S3 required cases #23–#25
+(`tran_mutual_series_rl_analytic`, `tran_mutual_multi_line_pairwise`,
+`tran_mutual_couples_secondary`) in `rgspice-core/src/tests/tran.rs`.
+
+**Follow-up (not done):** end-to-end Lumex verification still pending (the
+companion fixture is not in the repo; see R20 status).
+
 ## Suggested ordering
 
 0. ~~R8 (JFET support)~~ — done 2026-12-05 (level-1 scope, decisions
@@ -1337,3 +1375,6 @@ existing `.tran` tests unchanged.
 14. R20 (`.tran` timestep collapse on stiff high-inductance circuits —
     investigate; the Lumex deck is the repro; no user-side workaround
     found; gate: none, independent of R19).
+15. ~~R21 (`K` mutual inductance stamping in `.tran` — R11/R16 follow-up,
+    needed for physically faithful transformer runs)~~ — done 2026-12-11
+    (see the R21 entry).
