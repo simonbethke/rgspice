@@ -63,6 +63,30 @@ fn op_21_title() {
 }
 
 #[test]
+fn title_line_first_line() {
+    // The first deck line is the title (LTspice/ngspice convention): a
+    // plain-text title is skipped and the devices on the following lines
+    // are simulated.
+    let r = simulate("My amplifier\nV1 1 0 5\nR1 1 0 1k\n.op\n").unwrap();
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
+
+    // A `*` comment on line 1 is consumed too; the line-2 device runs.
+    let r = simulate("* my comment\nV1 1 0 5\nR1 1 0 1k\n.op\n").unwrap();
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
+
+    // A device on line 1 is the title — it is NOT simulated (matches
+    // LTspice/ngspice, which skip line 1 unconditionally). Node 1 only
+    // reaches ground through R1, so it sits at 0.
+    let r = simulate("V1 1 0 5\nR1 1 0 1k\n.op\n").unwrap();
+    assert!(close(waveform_value(&r, "v(1)"), 0.0));
+
+    // A dot-statement on line 1 is not the title (lenient rgspice
+    // extension): `.op` runs and the devices are simulated.
+    let r = simulate(".op\nV1 1 0 5\nR1 1 0 1k\n").unwrap();
+    assert!(close(waveform_value(&r, "v(1)"), 5.0));
+}
+
+#[test]
 fn op_22_malformed_line() {
     // Two tokens only — a node, not a value. `1k` is a legal node name.
     let e = simulate(".op\nR1 1 1k\n").unwrap_err();
@@ -267,7 +291,7 @@ fn collect_missing_include_collected_line_numbers_deck_based() {
 fn collect_single_error_identical_to_fail_fast() {
     // Row 4: a single-error netlist produces the identical message and line
     // in both modes.
-    let deck = nl(&["R1 1 0 1k", "R1 2 0 2k", "V1 1 0 5", ".op"]);
+    let deck = nl(&["deck", "R1 1 0 1k", "R1 2 0 2k", "V1 1 0 5", ".op"]);
     let errs = simulate_collect(&deck).expect_err("expected collected errors");
     assert_eq!(
         errs.len(),
@@ -276,7 +300,7 @@ fn collect_single_error_identical_to_fail_fast() {
         errs.iter().map(detail).collect::<Vec<_>>()
     );
     assert_eq!(errs[0].message, "duplicate device name 'R1'");
-    assert_eq!(errs[0].line, Some(2));
+    assert_eq!(errs[0].line, Some(3));
     // Identical to the fail-fast error.
     let ff = simulate(&deck).expect_err("expected fail-fast error");
     assert_eq!(ff.message, errs[0].message);
@@ -287,7 +311,8 @@ fn collect_single_error_identical_to_fail_fast() {
 fn collect_solver_error_single() {
     // Row 5: solver errors are not collected — a singular `.op` matrix is
     // returned as a one-element `Vec` with `line: None`.
-    let errs = simulate_collect(&nl(&["I1 1 0 1m", ".op"])).expect_err("expected a solver error");
+    let errs =
+        simulate_collect(&nl(&["deck", "I1 1 0 1m", ".op"])).expect_err("expected a solver error");
     assert_eq!(
         errs.len(),
         1,
@@ -328,7 +353,7 @@ fn collect_error_cap_50() {
     // Row 7: 55 malformed device lines yield 55 distinct errors, but the
     // collected list is capped at 50 (parsing continues, the deck is
     // discarded either way).
-    let mut deck = String::new();
+    let mut deck = String::from("deck\n");
     for i in 1..=55 {
         deck.push_str(&format!("R{i} {i} 0\n"));
     }
@@ -340,8 +365,8 @@ fn collect_error_cap_50() {
         "got {:?}",
         errs.iter().map(detail).collect::<Vec<_>>()
     );
-    assert_eq!(errs[0].line, Some(1));
-    assert_eq!(errs[49].line, Some(50));
+    assert_eq!(errs[0].line, Some(2));
+    assert_eq!(errs[49].line, Some(51));
     assert_eq!(errs[0].message, "not a valid device line: 'R1 1 0'");
     assert_eq!(errs[49].message, "not a valid device line: 'R50 50 0'");
 }

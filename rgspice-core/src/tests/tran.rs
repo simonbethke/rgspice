@@ -3,7 +3,7 @@
 //! axis (docs `netlist-subset.md`, "S3 — required test cases").
 
 use super::common::{close, expect_err, nl, parsed, waveform_value};
-use crate::{simulate, SimulationResult};
+use crate::{simulate, simulate_with_progress, SimulationResult, TranProgress};
 
 /// All samples of waveform `name` (panics with the available names).
 fn pts<'a>(r: &'a SimulationResult, name: &str) -> &'a [f64] {
@@ -402,8 +402,10 @@ fn tran_validation_errors() {
         Some(2),
     );
     // Tmax negative: no validation — accepted, the run proceeds.
-    let r = simulate("V1 1 0 PULSE(0 5 0 1n 1n 1 10)\nR1 1 2 1k\nC1 2 0 1u\n.tran 1u 10u 0 -100n")
-        .unwrap();
+    let r = simulate(
+        "deck\nV1 1 0 PULSE(0 5 0 1n 1n 1 10)\nR1 1 2 1k\nC1 2 0 1u\n.tran 1u 10u 0 -100n",
+    )
+    .unwrap();
     let v2 = pts(&r, "v(2)");
     for (t, v) in r.times.iter().zip(v2) {
         let analytic = 5.0 * (1.0 - (-t / 1e-3).exp());
@@ -919,4 +921,291 @@ fn tran_mutual_couples_secondary() {
     for v in v3_nc {
         assert!(v.abs() < 1e-9, "no-K: v(3)={v}");
     }
+}
+
+/// R22 #1 — progress samples: the first at t = 0 carrying the deck's
+/// `Tstop` and `points = 0`, then monotone `time`/`points` and bounded;
+/// the 1 % throttle caps the run at 101 samples.
+#[test]
+fn tran_progress_monotonic_bounded() {
+    let mut seen: Vec<TranProgress> = Vec::new();
+    let _r = simulate_with_progress(
+        &nl(&[
+            ".tran 1u 10u",
+            "V1 1 0 PULSE(0 5 0 1n 1n 1 10)",
+            "R1 1 2 1k",
+            "C1 2 0 1u",
+        ]),
+        &mut |p| seen.push(p),
+    )
+    .unwrap();
+    assert!(!seen.is_empty());
+    let first = seen[0];
+    assert_eq!(first.time, 0.0);
+    // The unit-suffix parse of `10u` lands one ulp below 10e-6.
+    assert!(close(first.tstop, 10e-6), "tstop={}", first.tstop);
+    assert_eq!(first.points, 0);
+    for w in seen.windows(2) {
+        assert!(w[1].time >= w[0].time, "time not monotone: {:?}", w);
+        assert!(w[1].points >= w[0].points, "points not monotone: {:?}", w);
+        assert_eq!(w[1].tstop, first.tstop);
+    }
+    for p in &seen {
+        assert!(p.time <= p.tstop, "time beyond tstop: {:?}", p);
+    }
+    assert!(seen.len() <= 101, "samples={}", seen.len());
+}
+
+/// R22 #2 — `.op` runs never invoke the callback.
+#[test]
+fn tran_progress_op_never_fires() {
+    let mut calls = 0;
+    let r = simulate_with_progress(&nl(&["V1 1 0 5", "R1 1 0 1k", ".op"]), &mut |_| calls += 1)
+        .unwrap();
+    assert_eq!(calls, 0);
+    assert_eq!(r.times, vec![0.0]);
+}
+
+/// R22 #3 — a parse error returns `Err` without any callback.
+#[test]
+fn tran_progress_parse_error_no_call() {
+    let mut calls = 0;
+    let e = simulate_with_progress(&nl(&["deck", "R1 1 0 xyz"]), &mut |_| calls += 1).unwrap_err();
+    assert_eq!(e.message, "invalid value 'xyz'");
+    assert_eq!(calls, 0);
+}
+
+/// R22 #4 — a mid-run solver error (the #14 two-ideal-source deck)
+/// returns `Err` after the t = 0 sample was emitted.
+#[test]
+fn tran_progress_error_mid_run() {
+    let mut seen = 0;
+    let e = simulate_with_progress(
+        &nl(&[".tran 1u 10u uic", "V1 1 0 5", "V2 1 0 3"]),
+        &mut |_| seen += 1,
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.message,
+        "timestep too small during '.tran' — circuit may be unstable or contain a loop of ideal elements"
+    );
+    assert!(seen >= 1, "no progress sample before the error");
+}
+
+/// The GEAR order-2 coefficients of `NIcomCof` for an accepted step with
+/// `delta_old = [h0, h1]` and step `h0` — the matrix build + LU of
+/// `nicomcof.c:65-115` specialised to order 2 (the driver's max order).
+/// Mirrors `ni_com_cof` so the test checks the integration recursion, not
+/// the coefficient build (the uniform-step closed form below checks that).
+// The loops keep the C index structure of `nicomcof.c:65-115` (matrix
+// build, LU, substitutions) so the 1:1 correspondence with the reference
+// stays readable; an iterator rewrite would obscure it.
+#[allow(clippy::needless_range_loop)]
+fn bdf2_ag(h: f64, delta_old: [f64; 2]) -> [f64; 3] {
+    let order = 2;
+    let mut ag = [0.0f64; 3];
+    ag[1] = -1.0 / h;
+    let mut mat = [[0.0f64; 3]; 3];
+    for i in 0..=order {
+        mat[0][i] = 1.0;
+    }
+    let mut arg = 0.0;
+    for i in 1..=order {
+        arg += delta_old[i - 1];
+        let mut arg1 = 1.0;
+        for j in 1..=order {
+            arg1 *= arg / h;
+            mat[j][i] = arg1;
+        }
+    }
+    for i in 1..=order {
+        for j in (i + 1)..=order {
+            mat[j][i] /= mat[i][i];
+            for k in (i + 1)..=order {
+                mat[j][k] -= mat[j][i] * mat[i][k];
+            }
+        }
+    }
+    for i in 1..=order {
+        for j in (i + 1)..=order {
+            ag[j] -= mat[j][i] * ag[i];
+        }
+    }
+    ag[order] /= mat[order][order];
+    for i in (0..order).rev() {
+        for j in (i + 1)..=order {
+            ag[i] -= mat[i][j] * ag[j];
+        }
+        ag[i] /= mat[i][i];
+    }
+    ag
+}
+
+/// R20 #26 — GEAR order 2 is BDF2: steps 1–2 are backward Euler (the order
+/// raise), steps ≥3 satisfy the three-point recursion
+/// `i(C)_k = Σ ag[i]·q_{k−i}` with `q = C·v(2)`; for uniform steps the
+/// rebuilt `ag` equals the closed form `[3/(2h), −2/h, 1/(2h)]`. GEAR
+/// order 1 reduces to backward Euler (`nicomcof.c:55-58` fall-through):
+/// the `method=gear maxord=1` waveforms are identical to plain-trap
+/// `maxord=1`.
+#[test]
+fn tran_gear_order2_matches_bdf2() {
+    // (a) GEAR order 1 ≡ trap order 1, bit-identical (the order-1
+    // corrector build reduces to `ag = [1/h, −1/h]` exactly, and the
+    // truncation factor is 0.5 for both).
+    let deck1 = [
+        ".tran 1u 10u",
+        ".options maxord=1",
+        "V1 1 0 PULSE(0 5 0 1n 1n 1 10)",
+        "R1 1 2 1k",
+        "C1 2 0 1u",
+    ];
+    let trap1 = simulate(&nl(&deck1)).unwrap();
+    let gear1 = simulate(&nl(&[
+        ".tran 1u 10u",
+        ".options method=gear maxord=1",
+        "V1 1 0 PULSE(0 5 0 1n 1n 1 10)",
+        "R1 1 2 1k",
+        "C1 2 0 1u",
+    ]))
+    .unwrap();
+    assert_eq!(gear1.times, trap1.times);
+    assert_eq!(pts(&gear1, "v(2)"), pts(&trap1, "v(2)"));
+    assert_eq!(pts(&gear1, "i(C1)"), pts(&trap1, "i(C1)"));
+
+    // (b) Order 2: BDF2 self-consistency at the sample points.
+    let r = simulate(&nl(&[
+        ".tran 1u 10u",
+        ".options method=gear maxord=2",
+        "V1 1 0 PULSE(0 5 0 1n 1n 1 10)",
+        "R1 1 2 1k",
+        "C1 2 0 1u",
+    ]))
+    .unwrap();
+    // Steps 1–2 are order 1 (backward Euler), like the trap test #7.
+    for k in 1..=2 {
+        let res = be_residual(&r, k);
+        assert!(res.abs() <= 1e-8, "gear step {k}: BE residual {res}");
+    }
+    let v2 = pts(&r, "v(2)");
+    let ic = pts(&r, "i(C1)");
+    let mut bdf2 = 0;
+    let mut total = 0;
+    for k in 3..r.times.len() {
+        total += 1;
+        // The accepted step's h-history (`dctran.c:738-746`): the shift
+        // runs once per timepoint, `delta_old[0] = h_k` per trial.
+        let h0 = r.times[k] - r.times[k - 1];
+        let h1 = r.times[k - 1] - r.times[k - 2];
+        let ag = bdf2_ag(h0, [h0, h1]);
+        // Uniform steps: the build must give the closed-form BDF2 weights.
+        if h0 == h1 {
+            let want = [3.0 / (2.0 * h0), -2.0 / h0, 1.0 / (2.0 * h0)];
+            for (got, w) in ag.iter().zip(want) {
+                assert!(
+                    (got - w).abs() <= 1e-9 * w.abs(),
+                    "step {k}: ag {ag:?} != closed form {want:?}"
+                );
+            }
+        }
+        // `i(C1)_k` is the stamped `ccap0` = Σ ag[i]·q_{k−i}, q = C·v(2).
+        let pred = ag[0] * 1e-6 * v2[k] + ag[1] * 1e-6 * v2[k - 1] + ag[2] * 1e-6 * v2[k - 2];
+        let res = (ic[k] - pred).abs();
+        let be = be_residual(&r, k).abs();
+        if res <= 1e-8 {
+            bdf2 += 1;
+        } else if be <= 1e-8 {
+            // An order-1 step (e.g. after an order reset) — acceptable.
+        } else {
+            panic!("step {k}: neither recursion holds (BDF2={res}, BE={be})");
+        }
+    }
+    assert!(bdf2 >= 1, "BDF2 never exercised ({bdf2}/{total} steps)");
+}
+
+/// R20 #27 — GEAR damps the stiff-L ringing plain trap cannot ride out
+/// (the Lumex mechanism, linearized): the 1 ns edge excites the 1µ/1p
+/// series resonance (6.3 ns period — stiff against the ~100 ns solver
+/// step). The trapezoid is non-dissipative, so the ringing persists at
+/// full amplitude to the end of the run; BDF2 is L-stable and damps the
+/// stiff mode, so `v(2)` settles at the 10 V DC point (the pulse holds
+/// 10 V, PW = 1 m > Tstop; the cap blocks the DC current, so the cap
+/// charges to 10 V).
+#[test]
+fn tran_gear_damps_stiff_ringing() {
+    let trap = simulate(&nl(&[
+        ".tran 100n 100u",
+        "V1 1 0 PULSE(0 10 0 1n 1n 1m 2m)",
+        "L1 1 2 1u",
+        "C1 2 0 1p",
+    ]))
+    .unwrap();
+    let gear = simulate(&nl(&[
+        ".tran 100n 100u",
+        ".options method=gear",
+        "V1 1 0 PULSE(0 10 0 1n 1n 1m 2m)",
+        "L1 1 2 1u",
+        "C1 2 0 1p",
+    ]))
+    .unwrap();
+    let trap_v2 = pts(&trap, "v(2)");
+    let gear_v2 = pts(&gear, "v(2)");
+    for v in trap_v2.iter().chain(gear_v2) {
+        assert!(v.is_finite() && v.abs() < 25.0, "v(2)={v}");
+    }
+    // The last 10 % of the samples: trap still rings at full amplitude
+    // (the non-dissipative trapezoid never loses the kicked mode), gear
+    // has settled at the DC point.
+    let tail_max = |v: &[f64]| {
+        v[v.len() - v.len() / 10..]
+            .iter()
+            .cloned()
+            .fold(0.0f64, f64::max)
+    };
+    let trap_tail = tail_max(trap_v2);
+    let gear_tail = tail_max(gear_v2);
+    assert!(
+        trap_tail > 15.0,
+        "trap should still ring at the end (tail max {trap_tail})"
+    );
+    assert!(
+        gear_tail < 10.5,
+        "gear should settle at the 10 V DC point (tail max {gear_tail})"
+    );
+}
+
+/// R20 damping — `xmu`, the trapezoidal damping coefficient of the C
+/// reference (`cktntask.c:116-122`: „xmu=0.49: good damping of current
+/// ringing"). Order-2 trap with `xmu` is the theta method
+/// `q_k − q_{k−1} = h·[(1−xmu)·i_k + xmu·i_{k−1}]` (`nicomcof.c:42-45`):
+/// `xmu=0.5` is the standard trapezoid, `xmu=0` backward Euler, and
+/// `xmu<0.5` is slightly more implicit, which damps the stiff modes the
+/// non-dissipative trapezoid preserves. Same excited 1µ/1p resonance as
+/// required test #27 (`tran_gear_damps_stiff_ringing`): the trapezoid rings
+/// at full amplitude to the end, `xmu=0.49` settles at the 10 V DC point
+/// like GEAR does.
+#[test]
+fn tran_xmu_damps_stiff_ringing() {
+    let xmu = simulate(&nl(&[
+        ".tran 100n 100u",
+        ".options xmu=0.49",
+        "V1 1 0 PULSE(0 10 0 1n 1n 1m 2m)",
+        "L1 1 2 1u",
+        "C1 2 0 1p",
+    ]))
+    .unwrap();
+    let v2 = pts(&xmu, "v(2)");
+    for v in v2 {
+        assert!(v.is_finite() && v.abs() < 25.0, "v(2)={v}");
+    }
+    // The last 10 % of the samples: settled at the DC point (the stiff
+    // ringing damped away, unlike plain trap).
+    let tail_max = v2[v2.len() - v2.len() / 10..]
+        .iter()
+        .cloned()
+        .fold(0.0f64, f64::max);
+    assert!(
+        tail_max < 10.5,
+        "xmu=0.49 should settle at the 10 V DC point (tail max {tail_max})"
+    );
 }

@@ -276,7 +276,7 @@ fn model_case_and_parens() {
 #[test]
 fn two_pass_ordering() {
     // Models may appear after the device lines that use them.
-    let circuit = parsed("D1 1 0 DM\n.model DM d is=2e-14");
+    let circuit = parsed("deck\nD1 1 0 DM\n.model DM d is=2e-14");
     assert_eq!(diode_of(&circuit, "D1").model, "DM");
     assert_eq!(circuit.models.len(), 1);
     // Pass 1 line order: an `.options` error precedes a device error.
@@ -300,7 +300,7 @@ fn two_pass_ordering() {
     // A declared model of the wrong type.
     expect_parse_err(".model SM sw\nD1 1 0 SM", "unknown model 'SM'", Some(2));
     // Too few tokens.
-    expect_parse_err("D1 1 0", "not a valid device line: 'D1 1 0'", Some(1));
+    expect_parse_err("deck\nD1 1 0", "not a valid device line: 'D1 1 0'", Some(2));
 }
 
 #[test]

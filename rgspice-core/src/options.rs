@@ -8,6 +8,17 @@ use std::collections::HashMap;
 use crate::error::{Error, Result};
 use crate::value::{brace_param, is_param_name};
 
+/// The `.tran` integration method (`CKTintegrateMethod`,
+/// `docs/netlist-subset.md`, "S3 — `.options` additions").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Method {
+    /// Trapezoidal (default; C `cktinit.c:62`).
+    #[default]
+    Trap,
+    /// BDF corrector (R20; `.options method=gear`).
+    Gear,
+}
+
 /// Options accepted by the parser, with ngspice defaults.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Options {
@@ -51,6 +62,16 @@ pub struct Options {
     /// with a warning (see `docs/netlist-subset.md`, "S3 — `.options`
     /// additions").
     pub max_ord: i32,
+    /// `.tran` integration method (`method`), default trap (R20).
+    pub method: Method,
+    /// Trapezoidal damping coefficient (`xmu`), default 0.5; the order-2
+    /// trap coefficients become the theta method
+    /// `q_k − q_{k−1} = h·[(1−xmu)·i_k + xmu·i_{k−1}]`
+    /// (`nicomcof.c:42-45`): 0.5 = trapezoid, 0 = backward Euler, and
+    /// `<0.5` damps the stiff modes the non-dissipative trapezoid
+    /// preserves (R20). Values `>= 1` are rejected — they would divide
+    /// by zero in the coefficient formula.
+    pub xmu: f64,
     /// Number of source-stepping steps, default 1 (alias key `itl6`);
     /// used by the nonlinear source ladders.
     pub srcsteps: i32,
@@ -85,6 +106,8 @@ impl Default for Options {
             itl2: 100,
             itl4: 100,
             max_ord: 2,
+            method: Method::Trap,
+            xmu: 0.5,
             srcsteps: 1,
             noopiter: false,
             pivtol: 1e-13,
@@ -199,6 +222,38 @@ pub fn apply_opts(
                     opts.max_ord = v;
                 }
             }
+            "method" => {
+                // C (`cktsopt.c:141-146`) matches `trap` as a 4-char
+                // prefix and `gear` exactly, case-sensitively; rgspice
+                // takes both values case-insensitively (recorded
+                // divergence — see the docs).
+                match raw.to_ascii_lowercase().as_str() {
+                    "trap" => opts.method = Method::Trap,
+                    "gear" => opts.method = Method::Gear,
+                    _ => {
+                        return Err(Error::at(
+                            format!(
+                                "invalid option value '{raw}' for key '{key}' \
+                                 (expected 'trap' or 'gear')"
+                            ),
+                            line,
+                        ));
+                    }
+                }
+            }
+            "xmu" => {
+                let v = parse_real_key(key, raw, resolved, line)?;
+                // C (`cktsopt.c:120-121`) stores any real value, but
+                // `xmu >= 1` divides by zero in `nicomcof.c:43-44`
+                // (infinite `ag`); reject it with a clear error instead.
+                if v >= 1.0 {
+                    return Err(Error::at(
+                        format!("invalid option value '{raw}' for key '{key}' (xmu must be < 1)"),
+                        line,
+                    ));
+                }
+                opts.xmu = v;
+            }
             "srcsteps" | "itl6" => opts.srcsteps = parse_int_key(key, raw, resolved, line)?,
             "noopiter" => {
                 let v = parse_real_key(key, raw, resolved, line)?;
@@ -238,6 +293,31 @@ mod tests {
         assert_eq!(o.itl2, 100);
         assert_eq!(o.srcsteps, 1);
         assert!(!o.noopiter);
+        assert_eq!(o.xmu, 0.5);
+    }
+
+    #[test]
+    fn xmu_rejects_values_at_or_above_one() {
+        let mut o = Options::default();
+        let err = apply_opts(
+            &["xmu=1".to_string()],
+            &mut o,
+            3,
+            &HashMap::new(),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(err.message.contains("xmu must be < 1"), "{}", err.message);
+        // A valid value below 1 is accepted.
+        apply_opts(
+            &["xmu=0.49".to_string()],
+            &mut o,
+            3,
+            &HashMap::new(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(o.xmu, 0.49);
     }
 
     #[test]
@@ -260,6 +340,7 @@ mod tests {
             "vntol=1e-7".to_string(),
             "gshunt=1e-9".to_string(),
             "gmin=2e-12".to_string(),
+            "XMU=0.4".to_string(),
         ];
         apply_opts(&t, &mut o, 3, &HashMap::new(), &mut Vec::new()).unwrap();
         assert_eq!(o.temp, 310.5);
@@ -278,6 +359,7 @@ mod tests {
         assert_eq!(o.vntol, 1e-7);
         assert_eq!(o.gshunt, 1e-9);
         assert_eq!(o.gmin, 2e-12);
+        assert_eq!(o.xmu, 0.4);
     }
 
     #[test]
@@ -428,5 +510,56 @@ mod tests {
         .unwrap();
         assert_eq!(o.max_ord, 6);
         assert_eq!(w, vec!["option 'maxord' > 6 not allowed — set to 6"]);
+    }
+
+    #[test]
+    fn method_option_parses_case_insensitive() {
+        let mut o = Options::default();
+        assert_eq!(o.method, Method::Trap);
+        apply_opts(
+            &["method=gear".to_string()],
+            &mut o,
+            2,
+            &HashMap::new(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(o.method, Method::Gear);
+        apply_opts(
+            &["METHOD=GEAR".to_string()],
+            &mut o,
+            2,
+            &HashMap::new(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(o.method, Method::Gear);
+        apply_opts(
+            &["method=Trap".to_string()],
+            &mut o,
+            2,
+            &HashMap::new(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(o.method, Method::Trap);
+    }
+
+    #[test]
+    fn method_option_invalid_value() {
+        let mut o = Options::default();
+        let e = apply_opts(
+            &["method=abc".to_string()],
+            &mut o,
+            7,
+            &HashMap::new(),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            e.message,
+            "invalid option value 'abc' for key 'method' (expected 'trap' or 'gear')"
+        );
+        assert_eq!(e.line, Some(7));
     }
 }

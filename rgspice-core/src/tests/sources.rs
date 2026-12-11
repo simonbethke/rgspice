@@ -215,8 +215,8 @@ fn nonlinear_path_ccvs() {
 fn v_line_stays_independent() {
     // The C `V`-ccvs 4-node form is rejected; CCVS is `H`-only.
     expect_err(
-        "V1 1 0 V2 5\n.op",
+        "deck\nV1 1 0 V2 5\n.op",
         "invalid source value: 'V2 5' (expected '<v>', 'DC <v> [AC <v>]', or '<v> AC <v>')",
-        Some(1),
+        Some(2),
     );
 }

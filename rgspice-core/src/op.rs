@@ -79,7 +79,38 @@ pub struct SimulationResult {
 /// diodes, BJTs, JFETs and switches via the nonlinear solver).
 pub fn simulate(input: &str) -> Result<SimulationResult> {
     let circuit = parser::parse(input)?;
-    solve(&circuit)
+    solve(&circuit, None)
+}
+
+/// One progress sample of a running `.tran` (see
+/// [`simulate_with_progress`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TranProgress {
+    /// Simulated time of the sample (seconds), monotonically
+    /// non-decreasing over the run; the first sample is at t = 0.
+    pub time: f64,
+    /// The deck's `Tstop` (seconds) — constant for the whole run, so
+    /// the consumer can render `time / tstop`.
+    pub tstop: f64,
+    /// Timepoints dumped so far (the eventual `SimulationResult::times`
+    /// length at this point of the run).
+    pub points: usize,
+}
+
+/// Simulate a netlist with a `.tran` progress callback (see
+/// `netlist-subset.md`, "R22"): `progress` is invoked once before the
+/// first step (t = 0 — the consumer learns `Tstop` immediately) and
+/// then whenever the simulated time has advanced by at least 1 % of
+/// `Tstop` since the previous sample (at most 101 samples per run; a
+/// final sample exactly at `Tstop` is not guaranteed). `.op` runs never
+/// invoke the callback. The callback observes only — it cannot abort
+/// the run. Same fail-fast semantics and result as [`simulate`].
+pub fn simulate_with_progress(
+    input: &str,
+    progress: &mut dyn FnMut(TranProgress),
+) -> Result<SimulationResult> {
+    let circuit = parser::parse(input)?;
+    solve(&circuit, Some(progress))
 }
 
 /// Simulate a netlist with multi-error collection (see
@@ -91,13 +122,18 @@ pub fn simulate(input: &str) -> Result<SimulationResult> {
 /// element, as from [`simulate`]).
 pub fn simulate_collect(input: &str) -> std::result::Result<SimulationResult, Vec<Error>> {
     let circuit = parser::parse_collect(input)?;
-    solve(&circuit).map_err(|e| vec![e])
+    solve(&circuit, None).map_err(|e| vec![e])
 }
 
-/// The post-parse pipeline shared by [`simulate`] and [`simulate_collect`]:
-/// the `.op`/reference checks, the solve (linear direct or nonlinear), and
-/// the waveform report. Crate-visible for the bench harness.
-pub(crate) fn solve(circuit: &Circuit) -> Result<SimulationResult> {
+/// The post-parse pipeline shared by [`simulate`], [`simulate_collect`]
+/// and [`simulate_with_progress`]: the `.op`/reference checks, the solve
+/// (linear direct or nonlinear), and the waveform report. `progress`
+/// (R22) is passed to the `.tran` driver and ignored elsewhere.
+/// Crate-visible for the bench harness.
+pub(crate) fn solve(
+    circuit: &Circuit,
+    progress: Option<&mut dyn FnMut(TranProgress)>,
+) -> Result<SimulationResult> {
     if !circuit.has_op && circuit.tran.is_none() {
         return Err(Error::new(
             "no analysis specified — only '.op' is supported",
@@ -111,7 +147,7 @@ pub(crate) fn solve(circuit: &Circuit) -> Result<SimulationResult> {
     // absent whenever `.tran` is present). The driver solves the time
     // axis; the report consumes the per-timepoint snapshots.
     if circuit.tran.is_some() {
-        let sol = nonlinear::run(circuit)?;
+        let sol = nonlinear::run(circuit, progress)?;
         let xs: Vec<&[f64]> = sol.snapshots.iter().map(|s| s.x.as_slice()).collect();
         let points: Vec<&PointData> = sol.snapshots.iter().map(|s| &s.point).collect();
         return Ok(SimulationResult {

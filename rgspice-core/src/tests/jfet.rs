@@ -334,8 +334,12 @@ fn jfet_model_m_level_discarded() {
 fn jfet_short_line_error() {
     // Row 16: fewer than four tokens after the name → the generic invalid
     // device line error (checked before the model lookup).
-    expect_parse_err("J1 2 1", "not a valid device line: 'J1 2 1'", Some(1));
-    expect_parse_err("J1 2 1 0", "not a valid device line: 'J1 2 1 0'", Some(1));
+    expect_parse_err("deck\nJ1 2 1", "not a valid device line: 'J1 2 1'", Some(2));
+    expect_parse_err(
+        "deck\nJ1 2 1 0",
+        "not a valid device line: 'J1 2 1 0'",
+        Some(2),
+    );
 }
 
 #[test]
@@ -343,7 +347,7 @@ fn jfet_unknown_model_errors() {
     // Row 17: a wrong-type or undeclared model on the `J` line is one error
     // (`unknown model '<tok>'`; the C auto-default divergence is recorded).
     expect_parse_err(".model BJ npn\nJ1 2 1 0 BJ", "unknown model 'BJ'", Some(2));
-    expect_parse_err("J1 2 1 0 NOPE", "unknown model 'NOPE'", Some(1));
+    expect_parse_err("deck\nJ1 2 1 0 NOPE", "unknown model 'NOPE'", Some(2));
 }
 
 #[test]

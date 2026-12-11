@@ -21,4 +21,6 @@ mod bench;
 mod tests;
 
 pub use crate::error::{Error, Result};
-pub use crate::op::{simulate, simulate_collect, SimulationResult, Waveform};
+pub use crate::op::{
+    simulate, simulate_collect, simulate_with_progress, SimulationResult, TranProgress, Waveform,
+};

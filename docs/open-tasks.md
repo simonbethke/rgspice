@@ -1198,13 +1198,18 @@ of `tran_validation_errors` replaced by a negative-Tstep case.
 runs (result with time stamps, Tstart gating unchanged); negative Tstep
 still errors; existing `.tran` validation tests unchanged.
 
-## R20 — `.tran` timestep collapse on stiff high-inductance circuits (Lumex.asc) (limitation, investigation)
+## R20 — `.tran` timestep collapse on stiff high-inductance circuits (Lumex.asc)
 
-**Status:** open — root cause of the error pattern identified and fixed
-2026-12-11 (see "Root cause"); the end-to-end Lumex verification was run
-2026-12-11 in the webspice browser (wasm `2d990bc7`, hash-verified) and
-the full deck **still fails** — the fix alone does not close it (see
-"End-to-end verification").
+**Status:** done (2026-12-11). The sticky-`eval_error` half is fixed
+(see "Root cause"/"Fix"); the stiff-deck half is fixed by applying
+`Rser` in `.tran` (see "Stiff-deck root cause + fix" below) — the
+Lumex windings carry `Rser=10` and the k=1 push-pull differential mode
+needs that winding resistance. `.options method=gear` (GEAR/BDF)
+remains implemented as a damping option (it delays the pre-fix
+collapse: 0.2924 → 0.4839 s). The remaining trap collapse on the full
+deck is a solver limitation on a **physical, drive-locked limit cycle**
+(LTspice-confirmed on the driven deck — see the corrected "Resolution";
+working configurations: `maxord=1` and `method=gear trtol=1`).
 
 **Evidence:** webspice user report (2026-12-10): the browser `.tran` run of
 `webspice/Lumex.asc` (tube amp: 6× 12AX7 preamp + 4× E182CC output stage,
@@ -1292,16 +1297,18 @@ replacement chars instead of `µ`, fixed to ASCII `u` in webspice):
   **unchanged** (between 0.05 s and 0.1 s of simulated time, exactly
   as in the pre-fix T-bisection).
 
-Conclusion: the sticky-`eval_error` fix is necessary but not sufficient
-for the real deck; the late-onset collapse is the deeper mechanism
-recorded under "Mechanism (hypotheses, unverified)" below. R20 stays
-open. (R19 and R21 are unaffected by this result: Tstep=0 is accepted
-in the browser; the `K` stamping is active in every run but the full
-deck never completes, so an end-to-end waveform check of
-`v(OUT1)`/`v(OUT2)` stays blocked by this item — R21 remains verified
-by its unit tests #23–25.)
+Conclusion (at the time): the sticky-`eval_error` fix is necessary but
+not sufficient for the real deck; the late-onset collapse is the deeper
+mechanism recorded under "Mechanism" below. R20's sticky-`eval_error`
+half was closed by that fix; its stiff-deck half was closed by the
+`Rser`-in-`.tran` fix plus the corrected "Resolution" (the limit cycle
+is physical; `maxord=1` and `method=gear trtol=1` complete in the
+LTspice range). (R19 and R21 are unaffected by this result: Tstep=0 is
+accepted in the browser; the `K` stamping is active in every run — R21
+remains verified by its unit tests #23–25.)
 
-**Mechanism (hypotheses, unverified):** the two-strikes rule (see
+**Mechanism (hypothesis at the time; confirmed by the Resolution
+below):** the two-strikes rule (see
 `netlist-subset.md` „S3 — step control", item 10) fires when
 `delta ≤ delmin = 1e-11·maxStep = 1e-15 s` twice consecutively — an
 11-orders-of-magnitude collapse from `delta₀ = 10 µs`, i.e. genuine
@@ -1309,27 +1316,154 @@ numerical breakdown, not „needs smaller steps". The late onset (~50–100 ms)
 plus the 1608 V kickback suggests a growing oscillation/ringing in the
 feedback amp that rgspice's step control cannot ride out, while LTspice
 (modified trap + rejection policy) completes. Candidates: trap ringing
-without the modified-trap damping (`maxord=1` does not help); Newton /
-expression breakdown on large swings (the tube models' `VALUE=` sources use
-`log`/`exp`/`pwr`/`sqrt` — overflow/NaN on extreme node voltages);
-flux-state scaling in `CKTterr` (flux ~ 160 Wb on the 1600 H windings).
+without the modified-trap damping (post-fix `maxord=1`/BE does complete —
+see "Resolution"); Newton / expression breakdown on large swings (the
+tube models' `VALUE=` sources use `log`/`exp`/`pwr`/`sqrt` —
+overflow/NaN on extreme node voltages); flux-state scaling in `CKTterr`
+(flux ~ 160 Wb on the 1600 H windings).
 
-**Scope options (investigation first, no behavior change mandated):**
+**Resolution (2026-12-11, corrected the same day — the first resolution
+was based on an undriven reference):** the ≈1.6 kV ringing is
+**physical dynamics, not numerical drift**. The first resolution compared
+rgspice on the reconstruction deck `lumex-faithful-*.net` (V1 on line 1)
+against an LTspice batch run of the same file — but LTspice treats line 1
+as the title, so V1 was never simulated there: the „`v(50)` constant at
+its 319.864 V op value" reference was an **undriven** circuit, while
+rgspice (whose parser then simulated line-1 devices) ran the same file
+**driven**. The comparison was invalid.
 
-1. Reproduce natively via the bench harness (`RGSPICE_BENCH_NETLIST`) and
-   instrument the step control around the collapse (t ≈ 50–100 ms):
-   delta/Newton-iteration trajectory, state magnitudes, first non-finite
-   expression value.
-2. Compare against LTspice's modified-trap / step-rejection policy; decide
-   whether rgspice needs the same (deliberate divergence from C → user
-   decision per `AGENTS.md`).
-3. Expression-source robustness during `.tran` (NaN/Inf guards, clamping).
-4. (Separate, already tracked) the missing `K` stamp for physically faithful
-   transformer runs.
+With the title-line convention restored (the real decks
+`webspice/Lumex.net` and `lumex-bench.net` carry the title on line 1 and
+`V1 IN 0 SINE(0 50m 1k)` on line 2; the driven probe decks add an
+explicit title line above V1), LTspice shows the **same limit cycle as
+rgspice**:
 
-**Tests (if fixed):** the Lumex deck (companion fixture, not in the repo) as
-an integration case; a smaller synthetic stiff-L deck as a unit case;
-existing `.tran` tests unchanged.
+- driven 0.05 s: `v(50)` 17.5 ↔ 623.9 V (AVG 307.0), completes in 0.8 s.
+- driven 1.0 s: `v(50)` 10.2 ↔ 631.4 V (AVG 316.9), completes in 14.6 s
+  with 31 % step rejections (modified trap, 1.24 M iterations).
+
+The circuit is a drive-locked relaxation limit cycle (~1 ms — the 1 kHz
+drive period) of the tube output stage into the 1600 H windings. rgspice's
+trap collapse at t ≈ 0.2924 s is therefore a **solver limitation on a
+physical, drive-locked limit cycle**: the non-dissipative trapezoid rings
+on the stiff K-coupled windings, the tube `VALUE=` expressions overflow on
+the swings, and the two-strikes rule fires `timestep too small`. LTspice
+rides the same cycle out with its rejection policy (~31 % of trials
+rejected). (Platform note: the wasm browser run collapsed between 0.05 and
+0.1 s, the native run at 0.2924 s — the same mechanism, different
+trajectory.)
+
+- **Modified trap is not a fix**: LTspice's "modified trap" is pure
+  output post-processing (LTspice XVII help, `integration_method_issues`:
+  the waveform is "identical to trap, except for an additional
+  post-processing") — it cannot fix a simulation-level collapse. (The
+  earlier reading of the LTspice probes — "the real circuit simply sits
+  still, the failure was numerical, not physical" — came from the
+  undriven reconstruction deck and is retracted: on the driven deck
+  LTspice oscillates in the same limit cycle as rgspice, see
+  "Resolution" above.)
+- **Fix: `.options method=gear`** (user decision 2026-12-11): ngspice's
+  GEAR/BDF corrector as the solver-level damping scheme — BDF2 is
+  L-stable and damps the kickback ringing that the non-dissipative
+  trapezoid preserves. On the Lumex deck gear alone only delays the
+  collapse (0.2924 → 0.4839 s); `method=gear trtol=1` completes the
+  full 1.0 s in the LTspice limit-cycle range (see the
+  native-verification bullet below). C-faithful port (contract:
+  `netlist-subset.md`,
+  "S3 — …"; changelog: `documentation.md`): `method` option
+  (`cktsopt.c:141-146`, default trap), GEAR corrector coefficients
+  (`nicomcof.c:52-116`), GEAR integration (`niinteg.c:42-64`), GEAR
+  truncation (`cktterr.c:60-76`). Order 1 reduces to backward Euler
+  (bit-identical to trap order 1); the order-raise path reaches order 2
+  (BDF2) at most. Recorded divergence: `trap`/`gear` matched
+  case-insensitively (C is case-sensitive; `netlist-subset.md`,
+  "S3 — `.options` additions").
+- **Native verification (2026-12-11, release build, all runs on
+  `lumex-faithful-1.net` + `.tran 100u 1 0`):**
+  - plain trap: collapses at t ≈ 0.2924 s (two-strikes after the
+    `VALUE=` expressions overflow on the kickback swings).
+  - `method=gear` (default `trtol=7`): **delays but does not prevent**
+    the collapse — t ≈ 0.4839 s after 44 200 accepted steps (182.8 s
+    wall). Gear passes cleanly through the trap collapse region; the
+    collapse is a single over-large trial (delta grown from ~1e-5 to
+    9.5e-5) that lands the Newton iterate inside the Koren `EXP`
+    overflow (deck line 1405), `eval_err=inf` → divergence →
+    two-strikes. Same mechanism as trap, later onset.
+  - `method=gear trtol=1` (conservative truncation control,
+    C-faithful, no code change): **completes the full 1.0 s** (787.3 s
+    wall, 263 308 dumped points) in the LTspice limit-cycle range (see
+    the trajectory check below).
+  - Op-point comparison: rgspice `.op` gives `v(50)` = 319.863846 V vs
+    LTspice 319.864 V (and `v(1)` = 180.338457 vs 180.338) — the
+    starting point is correct. (The LTspice transient probe used here
+    ran the **undriven** reconstruction deck — V1 on line 1 is its
+    title — so its „`v(50)` constant over 1.0 s" says nothing about the
+    driven circuit; see "Resolution".)
+  - **Trajectory check (corrected):** the `gear trtol=1` run completes
+    the full 1.0 s with `v(50)` swinging 10.2 → 631.4 V (ending at
+    39.6 V) and `v(1)` swinging 174.3 → 182.7 V. Against the **driven**
+    LTspice reference (limit cycle 10.2 ↔ 631.4 V, AVG 316.9) this is
+    the **same range** — the earlier „diverges from the physical
+    reference" verdict compared against the undriven run and is
+    retracted. `method=gear trtol=1` is a working configuration for
+    this deck; plain trap remains the only configuration that collapses
+    (the levers below were all tested against the collapse, not the
+    limit cycle). The browser run was not re-verified (no wasm build in
+    this session).
+  - **Trap-robustness levers (post-fix):** none of the tested trap
+    variants survives the deck — `xmu` theta damping (`xmu=0`,
+    `xmu=0.49`; affects trap order 2 only) collapses identically;
+    conservative truncation control (`trtol=1`) collapses after 367 s
+    wall (vs 69 s for the default trap); and the pre-fix step-control
+    bisection (`trtol=1/70`, `itl4=500`, `reltol=0.01`, `abstol=1e-9`,
+    `gmin=1e-10`, `chgtol=1e-12`) found no completing option. Backward
+    Euler (`maxord=1`) completes the full 1.0 s (1095 s wall) with
+    `v(50)` 10.3 ↔ 631 V — same range as the LTspice cycle, mean 273 vs
+    317 V (BE's numerical diffusion damps the cycle somewhat). Working
+    configurations: `maxord=1` and `method=gear trtol=1`; plain trap
+    cannot ride the physical limit cycle.
+- **Tests:** required test cases #26–27 in `netlist-subset.md`:
+  `tran_gear_order2_matches_bdf2` (BDF2 self-consistency at the sample
+  points + gear order 1 ≡ trap order 1) and
+  `tran_gear_damps_stiff_ringing` (the linearized mechanism: trap rings
+  at full amplitude to the end, gear settles at the DC point). The
+  existing `.tran` tests are unchanged.
+
+**Stiff-deck root cause + fix (2026-12-11, user decision):** `Rser` on
+`L` lines was applied in `.op` only (R15) — `.tran` silently ignored it
+(`IndState` had no `rser` field; the companion stamp was
+`req = ag[0]·L`). At k=1 the push-pull differential mode (i1 = −i2)
+sees `L − M = 0` inductance; without the winding resistance the MNA
+matrix is near-singular (a pivot below any physical scale but above
+the absolute `pivtol` = 1e-13, accepted by `lu.rs`) → growing error
+each step → the tube `VALUE=` expressions overflow → two-strikes
+`timestep too small`. LTspice applies `Rser=10` and is stable.
+
+Bisection on the reduced deck (2× E182CC push-pull pair, shared
+cathode, `K1 L1 L2 L5 1` k=1, `.tran 100u 0.5 0`):
+
+| deck | k | series R | rgspice | LTspice |
+| --- | --- | --- | --- | --- |
+| pair2-nok | — | — | stable | — |
+| pair2-k0999 | 0.999 | `Rser=10` ignored | stable | stable |
+| pair2-k | 1 | `Rser=10` ignored | collapse | stable |
+| pair2-k-rser-explicit | 1 | explicit 10 Ω | stable | — |
+
+(The k=0.999 differential mode sees `L − M = 1.6 H` — small but not
+zero — hence stable even without `Rser`. The K-stamp itself was audited
+C-faithful against `indload.c`/`niinteg.c`/`muttemp.c`: flux seed,
+off-diagonal `−M·ag[0]`, and trap/gear `req`/`veq` all match;
+`muttemp.c`'s Cholesky explicitly tolerates all-|K|=1 systems;
+`INDm` defaults to 1.0, `indtemp.c:51`.)
+
+**Fix:** `IndState` carries `rser`; the `.tran` companion stamp becomes
+`req = ag[0]·L + Rser` (`veq` unchanged — an explicit series resistor is
+a plain conductance, so the series combination just adds `Rser` to the
+companion conductance; identical to an explicit split node, matching
+the `.op` Rser stamp). Contract: `netlist-subset.md` R15 scope
+extension + "S3 — integration"; `spec.md` `L` row; changelog
+`documentation.md`. Test: `rser_tran_matches_explicit_series`
+(required test #9, R15 table).
 
 ## R21 — `K` mutual inductance stamping in `.tran` (feature, R11/R16 follow-up)
 
@@ -1368,6 +1502,62 @@ R11/R16 sections updated. **Tests:** S3 required cases #23–#25
 **Follow-up (not done):** end-to-end Lumex verification still pending (the
 companion fixture is not in the repo; see R20 status).
 
+## R22 - `.tran` progress callback (`simulate_with_progress`) (feature)
+
+**Status:** done (2026-12-11) - option (a) of the webspice progress-mechanism
+discussion: an observability callback in the blocking one-shot API.
+
+**Evidence / motivation:** webspice runs `.tran` simulations in a Web
+Worker and could only show a wall-clock timer plus an indeterminate bar;
+the simulated time was invisible to the consumer while a long transient
+run blocks inside `simulate`. LTspice itself shows the simulated time,
+not a step count (the total step count is unknown up front because of
+the adaptive step control).
+
+**Decision (2026-12-11, user):** option (a) - a throttled progress
+callback on the existing blocking API; option (b) - a step-driven API
+enabling cancellation - deferred (recorded as R23, open).
+
+**Implementation:** `rgspice_core::simulate_with_progress(input,
+&mut dyn FnMut(TranProgress))` (re-exported from `rgspice-sim`).
+`TranProgress { time, tstop, points }`; first sample at t = 0 (consumer
+learns `Tstop` before the first step, also with `uic`), further samples
+throttled to >=1 % of `Tstop` simulated-time advance (<=101 samples per
+run). `.op` never fires; the callback cannot abort the run. Plumbing:
+`op::solve` and `nonlinear::tran::run` take an optional progress
+callback; the throttle site is the nextTime/trial loop head in
+`tran.rs`.
+
+**Contract:** `netlist-subset.md` "R22 — `.tran` progress callback"
+(incl. the 4 required test cases); `spec.md` "Public API" synced.
+
+**Tests:** `tran_progress_monotonic_bounded`,
+`tran_progress_op_never_fires`, `tran_progress_parse_error_no_call`,
+`tran_progress_error_mid_run` in `rgspice-core/src/tests/tran.rs`;
+facade smoke test in `rgspice-sim`.
+
+## R23 - Step-driven `.tran` API with cancellation (feature, after R22)
+
+**Status:** open
+
+**Motivation:** R22 (option a) gives progress but no cancellation: a
+long or runaway `.tran` (e.g. the R20 timestep-collapse class of
+circuits) blocks the caller until the error fires. webspice wants a
+"stop" button; more generally, incremental/consumable results (stream
+timepoints as they are accepted) would help large decks.
+
+**Proposed scope (option b, deferred by the user 2026-12-11):** a
+step-driven public API, e.g. `TranRunner::new(&Circuit)` /
+`step(&mut self) -> Result<Option<TranSnapshot>>` plus a
+`cancel()`/drop-based abort, so the caller controls when the solver
+advances. Design questions to settle first: snapshot ownership
+(copy-on-accept vs. handle), error surfacing per step (the two-strikes
+`timestep too small`), and how the pre-tran op / `.ic` seeding fits
+the incremental protocol.
+
+**Gate:** none; independent follow-up on R22. Consumer need: webspice
+progress UI + cancellation (webspice task 50 uses R22 for now).
+
 ## Suggested ordering
 
 0. ~~R8 (JFET support)~~ — done 2026-12-05 (level-1 scope, decisions
@@ -1401,9 +1591,15 @@ companion fixture is not in the repo; see R20 status).
 13. R19 (decision: `.tran` Tstep=0 — LTspice allows it, ngspice/rgspice
     reject it; option (a) accept as „not specified" vs. (b) keep +
     document the divergence; blocks LTspice decks with `Tstart > 0`).
-14. R20 (`.tran` timestep collapse on stiff high-inductance circuits —
-    investigate; the Lumex deck is the repro; no user-side workaround
-    found; gate: none, independent of R19).
-15. ~~R21 (`K` mutual inductance stamping in `.tran` — R11/R16 follow-up,
-    needed for physically faithful transformer runs)~~ — done 2026-12-11
+14. ~~R20 (`.tran` timestep collapse on stiff high-inductance circuits —
+    the Lumex deck is the repro)~~ — done 2026-12-11: sticky-`eval_error`
+    half fixed; stiff-deck half fixed by applying `Rser` in `.tran`
+    (k=1 differential mode needs the winding resistance — see the R20
+    entry).
+15. ~~R21 (`K` mutual inductance stamping in `.tran` - R11/R16 follow-up,
+    needed for physically faithful transformer runs)~~ - done 2026-12-11
     (see the R21 entry).
+16. ~~R22 (`.tran` progress callback - webspice progress-mechanism
+    option a)~~ - done 2026-12-11 (see the R22 entry).
+17. R23 (step-driven `.tran` API with cancellation - option b, deferred;
+    unblocks a webspice "stop" button and streamed results).

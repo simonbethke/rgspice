@@ -1,7 +1,7 @@
 //! Passive elements: R/C/L behaviour, `K` mutual inductances, `Rser`.
 
 use super::common::{close, expect_collect_errs, expect_err, nl, waveform_value};
-use crate::{simulate, simulate_collect};
+use crate::{simulate, simulate_collect, SimulationResult};
 
 #[test]
 fn op_04_inductor_dc() {
@@ -325,6 +325,57 @@ fn rser_subckt_renamed() {
     .unwrap();
     assert!(close(waveform_value(&r, "v(2)"), 0.25));
     assert!(close(waveform_value(&r, "i(L.x1.L1)"), 5e-2));
+}
+
+/// All points of waveform `name` (panic message includes the name).
+fn pts<'a>(r: &'a SimulationResult, name: &str) -> &'a [f64] {
+    r.waveforms
+        .iter()
+        .find(|waveform| waveform.name == name)
+        .map(|waveform| waveform.points.as_slice())
+        .unwrap_or_else(|| {
+            panic!(
+                "waveform '{name}' missing (have {:?})",
+                r.waveforms
+                    .iter()
+                    .map(|waveform| &waveform.name)
+                    .collect::<Vec<_>>()
+            )
+        })
+}
+
+#[test]
+fn rser_tran_matches_explicit_series() {
+    // Row 9 (R20): `Rser` in `.tran` — identical to an explicit series
+    // resistor. RL step from the uic zero state: i(t) = 0.1·(1 − e^(−t/τ))
+    // with τ = L/(Rser + R1) = 1/100 s. Ignoring `Rser` in the companion
+    // stamp would give τ = 1/90 and miss the analytic curve.
+    let deck = nl(&[
+        ".tran 100u 50m uic",
+        "V1 1 0 10",
+        "R1 2 0 90",
+        "L1 1 2 1 Rser=10",
+    ]);
+    let split = nl(&[
+        ".tran 100u 50m uic",
+        "V1 1 0 10",
+        "R1 2 0 90",
+        "R2 1 3 10",
+        "L1 3 2 1",
+    ]);
+    let r = simulate(&deck).unwrap();
+    let r_split = simulate(&split).unwrap();
+    let i = pts(&r, "i(L1)");
+    let i_split = pts(&r_split, "i(L1)");
+    assert_eq!(i.len(), i_split.len());
+    for ((t, &a), &b) in r.times.iter().zip(i).zip(i_split) {
+        assert!(close(a, b), "t={t}: Rser deck i(L1)={a}, split deck={b}");
+        let analytic = 0.1 * (1.0 - (-100.0 * t).exp());
+        assert!(
+            (a - analytic).abs() <= 1e-5,
+            "t={t}: i(L1)={a}, analytic={analytic}"
+        );
+    }
 }
 
 /// The base circuit plus `L3` (a third coupled inductor).

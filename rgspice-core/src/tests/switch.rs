@@ -56,11 +56,11 @@ fn switch_instance() {
     );
     // Four nodes and a declared model are required.
     expect_parse_err(
-        "S1 1 2 3 SM",
+        "deck\nS1 1 2 3 SM",
         "not a valid device line: 'S1 1 2 3 SM'",
-        Some(1),
+        Some(2),
     );
-    expect_parse_err("S1 1 0 2 3 NOPE", "unknown model 'NOPE'", Some(1));
+    expect_parse_err("deck\nS1 1 0 2 3 NOPE", "unknown model 'NOPE'", Some(2));
 }
 
 #[test]

@@ -36,11 +36,19 @@ held here.
   `(message, line)`, cap 50) instead of failing fast; the fail-fast
   `simulate` is unchanged; solver errors stay single-error. Contract:
   `netlist-subset.md` "R10 — Multi-error collection at the parse level".
+- R22 (`.tran` progress callback) is done: the opt-in
+  `simulate_with_progress(input, &mut dyn FnMut(TranProgress))` emits a
+  first sample at t = 0 and then one per ≥1 % of `Tstop` simulated-time
+  advance (≤101 samples; `.op` never fires; no cancellation by design —
+  R23, open). Contract: `netlist-subset.md` "R22 — `.tran` progress
+  callback"; mirrored in `spec.md` (Public API).
 - S3 (`.tran` transient analysis) is **specified, implementation pending**:
   the full contract is in `netlist-subset.md` ("S3 — …" sections) —
   trapezoidal integration order 1/2 (order 1 = backward Euler, no separate
-  BE method in C), automatic step control with truncation-error estimation
-  (`chgtol`/`trtol` live, `itl4`/`maxord` added), `.ic` initial conditions,
+  BE method in C) or BDF corrector via `.options method=gear` (R20; the
+  damping scheme for stiff inductive kickback), automatic step control with
+  truncation-error estimation (`chgtol`/`trtol` live, `itl4`/`maxord`
+  added), `.ic` initial conditions,
   source functions evaluated at the current time, C/L companion models with
   first-step history from the op solution (without `uic`) or `ic=`/`.ic`
   (with `uic`), shared time axis in `SimulationResult`, and the divergences
@@ -98,6 +106,93 @@ is the catalog of expected behavior per device family, plus netlists under
 
 ## Changelog
 
+- 2026-12-11 — Title line: the first deck line is the title (LTspice/ngspice
+  convention, `inpcom.c` "skip title line"). `logical_lines` skips line 1
+  unless it starts with `.`: a plain-text or `*`-comment title is dropped,
+  and a device on line 1 is **not simulated** (verified against LTspice:
+  `V1 1 0 5` on line 1 → `Circuit: V1 1 0 5`, v(1)=0). A dot-first deck
+  keeps working (lenient rgspice extension — LTspice drops `.op` on line 1
+  and reports "No analysis request found"). The first line does not set
+  `title` (only the `.title` directive does). 12 tests updated for
+  device-first decks; new test `title_line_first_line`.
+  `netlist-subset.md`: grammar bullet + `.title` row + test row 26;
+  `spec.md`: grammar bullet + `.title` row.
+- 2026-12-11 — R20 resolution corrected: the Lumex trap collapse is a
+  solver limitation on a **physical, drive-locked limit cycle**, not
+  numerical drift. The earlier „LTspice shows the circuit static"
+  reference ran the reconstruction deck with V1 on line 1 — LTspice
+  treats line 1 as the title, so that run was **undriven** while rgspice
+  simulated it driven (invalid comparison; the title-line fix above
+  removes the class of mismatch). On a properly driven deck (title line
+  1, `V1 IN 0 SINE(0 50m 1k)` line 2 — the real webspice layout) LTspice
+  shows the same limit cycle: v(50) 10.2 ↔ 631.4 V, AVG 316.9, full 1.0 s
+  in 14.6 s with 31 % step rejections. `method=gear trtol=1` and
+  `maxord=1` (BE) complete in the LTspice range; plain trap collapses —
+  including `trtol=1` post-fix (367 s wall) and `xmu` theta damping —
+  and so does every tested step-control lever. `open-tasks.md` R20:
+  Resolution, trajectory check and trap-robustness bullets corrected;
+  `netlist-subset.md`: test row 27 corrected.
+- 2026-12-11 — R20: `.options xmu` (trapezoidal damping coefficient,
+  default 0.5) — trap order 2 becomes the theta method
+  `q_k − q_{k−1} = h·[(1−xmu)·i_k + xmu·i_{k−1}]`
+  (`ag = [1/(h·(1−xmu)), xmu/(1−xmu)]`, `nicomcof.c:42-45`): `xmu = 0`
+  is backward Euler, `xmu < 0.5` damps the stiff current ringing the
+  non-dissipative trapezoid preserves (C comment `cktntask.c:116-121`).
+  Trap order 2 only — GEAR and order 1 ignore `xmu`. Recorded divergence:
+  C accepts any real value but `xmu >= 1` divides by zero
+  (`nicomcof.c:43-44`); rgspice rejects it with `xmu must be < 1`.
+  `netlist-subset.md`: options row + `xmu` bullet + coefficients + test
+  row 28; `spec.md`: `.tran` options paragraph. New tests
+  `tran_xmu_damps_stiff_ringing`, `xmu_rejects_values_at_or_above_one`.
+- 2026-12-11 — R20 (stiff-deck half): `Rser` on `L` lines now applies in
+  `.tran` — the companion conductance becomes `ag[0]·L + Rser` (`veq`
+  unchanged), identical to an explicit series resistor (the LTspice
+  model; extends the R15 `.op`-only handling). Root cause of the Lumex
+  `.tran` collapse: at k=1 the push-pull differential mode (i1 = −i2)
+  sees `L − M = 0` inductance; without the winding resistance the MNA
+  matrix is near-singular → growing error → two-strikes `timestep too
+  small`. Bisection on the reduced pair deck: k=1 with `Rser` ignored
+  collapses in rgspice but is stable in LTspice; k=1 with explicit 10 Ω
+  series resistors is stable in rgspice; k=0.999 is stable either way.
+  The K-stamp itself was audited C-faithful (no change needed).
+  `netlist-subset.md`: R15 scope extension + "S1 — MNA stamps" +
+  "S3 — integration" + test row 9; `spec.md`: `L` row synced;
+  `open-tasks.md`: R20 → done. New test
+  `rser_tran_matches_explicit_series`.
+- 2026-12-11 — R20: `.options method=gear` (GEAR/BDF integration) for
+  `.tran` — the damping scheme for the stiff Lumex tube-amp deck (plain
+  trap rings on the 1600 H output-transformer windings → ~1.6 kV
+  kickback → Newton fails at every step → two-strikes `timestep too
+  small`; LTspice's "modified trap" turned out to be pure output
+  post-processing and cannot fix a simulation-level collapse — research
+  recorded in `open-tasks.md` R20). Native verification: gear alone
+  delays the Lumex collapse (0.2924 → 0.4839 s); `method=gear trtol=1`
+  completes the run (the contemporaneous „diverges from the physical
+  reference" verdict is retracted — its LTspice reference was undriven,
+  see the R20-correction entry above). C-faithful port:
+  `method` option
+  (`cktsopt.c:141-146`, default trap), GEAR corrector coefficients
+  (`NIcomCof` BDF matrix build + LU, `nicomcof.c:52-116`), GEAR
+  integration `ccap = Σ ag[i]·states[i][q]` (`niinteg.c:42-64`), GEAR
+  truncation `gearCoeff[order−1]` + order roots (`cktterr.c:60-76`).
+  Order 1 reduces to backward Euler (= trap order 1); the order-raise
+  path reaches order 2 at most (BDF2, L-stable). `netlist-subset.md`:
+  `method` option row + GEAR design in "S3 — `.options` additions",
+  "S3 — integration", "S3 — truncation error control" + test rows 26–27;
+  `spec.md` synced; `open-tasks.md`: R20 → done. New tests
+  `tran_gear_order2_matches_bdf2`, `tran_gear_damps_stiff_ringing`.
+- 2026-12-11 — R22: `.tran` progress callback. New public API
+  `simulate_with_progress(input, progress: &mut dyn FnMut(TranProgress))`
+  (rgspice-core + rgspice-sim re-export): the callback fires once at
+  t = 0 (so the consumer learns `Tstop` before the first step) and then
+  throttled to ≥1 % of `Tstop` simulated-time advance; `TranProgress`
+  carries `time`/`tstop`/`points` (dumps so far). `.op` runs never fire;
+  the callback cannot cancel the run (step-driven cancellation API
+  recorded as R23, open). `netlist-subset.md`: new "R22 — `.tran`
+  progress callback" section + 4 required test cases; `spec.md`: Public
+  API synced; `open-tasks.md`: R22 (done) + R23 (open). New tests
+  `tran_progress_monotonic_bounded`, `tran_progress_op_never_fires`,
+  `tran_progress_parse_error_no_call`, `tran_progress_error_mid_run`.
 - 2026-12-11 — R21: `K` mutual inductances are now stamped in `.tran`.
   Multi-inductor `K` lines expand pairwise at `.tran` run build (C
   `inpcom.c:7124-7161`), each pair getting `M = k·√(|Li·Lj|)` (C

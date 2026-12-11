@@ -107,7 +107,11 @@ fn bjt_instance() {
         bjt_of(&parsed(".model BM npn\nQ1 2 3 0 BM"), "Q1").node_subst,
         NodeRef::Ground
     );
-    expect_parse_err("Q1 b c e", "not a valid device line: 'Q1 b c e'", Some(1));
+    expect_parse_err(
+        "deck\nQ1 b c e",
+        "not a valid device line: 'Q1 b c e'",
+        Some(2),
+    );
     // Substrate node present.
     assert_eq!(
         bjt_of(&parsed(".model BM npn\nQ1 2 3 0 s BM"), "Q1").node_subst,
@@ -132,7 +136,7 @@ fn bjt_instance() {
     assert_eq!(q4.node_subst, NodeRef::Ground);
     // 5th slot: wrong type or undeclared → `unknown model`.
     expect_parse_err(".model DM d\nQ1 2 3 0 s DM", "unknown model 'DM'", Some(2));
-    expect_parse_err("Q1 2 3 0 s NOPE", "unknown model 'NOPE'", Some(1));
+    expect_parse_err("deck\nQ1 2 3 0 s NOPE", "unknown model 'NOPE'", Some(2));
     // A declared wrong-type model in the 4th slot is the substrate; without
     // a 5th token the line is invalid.
     expect_parse_err(

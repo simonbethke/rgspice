@@ -1,7 +1,8 @@
-//! The `.tran` transient analysis: trapezoidal integration (order 1/2),
-//! automatic step control (truncation error, `chgtol`/`trtol`), the C/L
-//! companion models, the `.ic` seeding and the source-function evaluation
-//! at the current time. C-verified against `dctran.c`, `traninit.c`,
+//! The `.tran` transient analysis: trapezoidal integration (order 1/2) or
+//! the BDF corrector (`.options method=gear`, R20), automatic step control
+//! (truncation error, `chgtol`/`trtol`), the C/L companion models, the
+//! `.ic` seeding and the source-function evaluation at the current time.
+//! C-verified against `dctran.c`, `traninit.c`,
 //! `niinteg.c`, `nicomcof.c`, `ckttrunc.c`, `cktterr.c`, `capload.c`,
 //! `indload.c`, `vsrcload.c`, `isrcload.c`, `cktic.c`, `capgetic.c`,
 //! `cktsetbk.c`, `cktclrbk.c`; normative contract:
@@ -13,8 +14,20 @@ use super::{eval_expression, NiResult, Phase};
 use crate::error::{Error, Result};
 use crate::expression::almost_equal_ulps;
 use crate::netlist::{Circuit, Device, ElementKind, NodeRef, TranSpec};
-use crate::op::PointData;
+use crate::op::{PointData, TranProgress};
+use crate::options::Method;
 use std::collections::HashMap;
+
+/// The GEAR truncation-error coefficients (`cktterr.c:24-31`), indexed
+/// `order − 1`.
+const GEAR_COEFF: [f64; 6] = [
+    0.5,
+    0.2222222222,
+    0.1363636364,
+    0.096,
+    0.07299270073,
+    0.05830903790,
+];
 
 /// One accepted timepoint of a `.tran` run: the solution in full-system
 /// coordinates plus the per-snapshot report values (the device states of
@@ -184,8 +197,14 @@ pub(crate) struct TranRun {
     save_delta: f64,
     /// `CKTbreaks` (sorted, ascending).
     breaks: Vec<f64>,
-    /// `CKTag[0..1]` (the integration coefficients of the current step).
-    ag: [f64; 2],
+    /// `CKTag[0..6]` (the integration coefficients of the current step;
+    /// trap uses `[0..1]`, GEAR `[0..=order]`).
+    ag: [f64; 7],
+    /// The integration method (`method` option, R20).
+    method: Method,
+    /// `xmu` — the trapezoidal damping coefficient (order-2 trap only,
+    /// R20); the theta-method weight of the implicit current.
+    xmu: f64,
     // -- output --
     times: Vec<f64>,
     snapshots: Vec<TranSnapshot>,
@@ -381,6 +400,8 @@ impl TranRun {
             min_break,
             itl4: opts.itl4,
             max_ord: opts.max_ord,
+            method: opts.method,
+            xmu: opts.xmu,
             chgtol: opts.chgtol,
             trtol: opts.trtol,
             abstol: opts.abstol,
@@ -392,7 +413,7 @@ impl TranRun {
             delta_old: [max_step; 7],
             save_delta: spec.tstop / 50.0,
             breaks: vec![0.0, spec.tstop],
-            ag: [0.0; 2],
+            ag: [0.0; 7],
             times: Vec::new(),
             snapshots: Vec::new(),
             warnings: Vec::new(),
@@ -495,10 +516,21 @@ impl TranRun {
                 if init_tran {
                     self.states[1][c.q] = q0;
                 }
-                // `NIintegrate` (`niinteg.c:25-40`, trapezoidal).
-                let ccap0 = match self.order {
-                    1 => self.ag[0] * self.states[0][c.q] + self.ag[1] * self.states[1][c.q],
-                    _ => {
+                // `NIintegrate` (`niinteg.c:23-70`): trap orders 1/2 as
+                // before; GEAR sums the whole state ring
+                // (`niinteg.c:42-64`, no `ccap_prev` term).
+                let ccap0 = match (self.method, self.order) {
+                    (Method::Gear, _) => {
+                        let mut sum = 0.0;
+                        for i in 0..=usize::try_from(self.order).unwrap_or(1) {
+                            sum += self.ag[i] * self.states[i][c.q];
+                        }
+                        sum
+                    }
+                    (Method::Trap, 1) => {
+                        self.ag[0] * self.states[0][c.q] + self.ag[1] * self.states[1][c.q]
+                    }
+                    (Method::Trap, _) => {
                         -self.states[1][c.ccap] * self.ag[1]
                             + self.ag[0] * (self.states[0][c.q] - self.states[1][c.q])
                     }
@@ -561,18 +593,25 @@ impl TranRun {
                 if init_tran {
                     self.states[1][l.flux] = flux0;
                 }
-                // `NIintegrate` for the inductor (`newmind = L/m`).
-                let (ccap0, ag0) = match self.order {
-                    1 => (
-                        self.ag[0] * self.states[0][l.flux] + self.ag[1] * self.states[1][l.flux],
-                        self.ag[0],
-                    ),
-                    _ => (
+                // `NIintegrate` for the inductor (`newmind = L/m`): the
+                // GEAR sum runs over the flux states (`niinteg.c:42-64`).
+                let ccap0 = match (self.method, self.order) {
+                    (Method::Gear, _) => {
+                        let mut sum = 0.0;
+                        for i in 0..=usize::try_from(self.order).unwrap_or(1) {
+                            sum += self.ag[i] * self.states[i][l.flux];
+                        }
+                        sum
+                    }
+                    (Method::Trap, 1) => {
+                        self.ag[0] * self.states[0][l.flux] + self.ag[1] * self.states[1][l.flux]
+                    }
+                    (Method::Trap, _) => {
                         -self.states[1][l.volt] * self.ag[1]
-                            + self.ag[0] * (self.states[0][l.flux] - self.states[1][l.flux]),
-                        self.ag[0],
-                    ),
+                            + self.ag[0] * (self.states[0][l.flux] - self.states[1][l.flux])
+                    }
                 };
+                let ag0 = self.ag[0];
                 self.states[0][l.volt] = ccap0;
                 if init_tran {
                     self.states[1][l.volt] = ccap0;
@@ -701,29 +740,106 @@ impl TranRun {
                 deltmp[i] = deltmp[i + 1] + self.delta_old[i];
             }
         }
-        // Trapezoidal coefficients (`cktterr.c:32-35`): the C literal
-        // `0.08333333333` for order 2 (not the exact 1/12).
-        let factor = match self.order {
-            1 => 0.5,
-            _ => 0.08333333333,
+        // Method-dependent factor (`cktterr.c:24-35`, `:60-67`): trap →
+        // `trapCoeff[order−1]` (the C literal `0.08333333333` for order
+        // 2, not the exact 1/12); gear → `gearCoeff[order−1]`.
+        let factor = match (self.method, self.order) {
+            (Method::Gear, o) => GEAR_COEFF[usize::try_from(o).unwrap_or(1) - 1],
+            (_, 1) => 0.5,
+            (_, _) => 0.08333333333,
         };
         let mut del = self.trtol * tol / self.abstol.max(factor * diff[0].abs());
-        if self.order == 2 {
-            del = del.sqrt();
+        // The order root (`:70-76`, both methods). Above order 2 the
+        // ladder is unreachable through the driver (the order raise stops
+        // at 2, `dctran.c:915`), but is ported as in C.
+        match self.order {
+            2 => del = del.sqrt(),
+            3 => del = del.cbrt(),
+            o if o > 3 => del = (del.ln() / f64::from(o)).exp(),
+            _ => {}
         }
         del
     }
 
-    /// `NIcomCof` (`nicomcof.c:34-49`, trapezoidal, `xmu = 0.5`): the
-    /// integration coefficients of the current step. Order 1: backward
-    /// Euler (`ag = [1/h, −1/h]`); order 2: trapezoidal
-    /// (`ag = [2/h, 1]`).
+    /// `NIcomCof` (`nicomcof.c:32-122`): the integration coefficients of
+    /// the current step. Trap: order 1 = backward Euler
+    /// (`ag = [1/h, −1/h]`), order 2 = the theta method
+    /// (`nicomcof.c:42-45`, `ag = [1/(h·(1−xmu)), xmu/(1−xmu)]`):
+    /// `xmu = 0.5` (default) is the trapezoid (`[2/h, 1]`), `xmu = 0`
+    /// backward Euler, and `xmu < 0.5` damps the stiff modes the
+    /// non-dissipative trapezoid preserves (R20).
+    /// GEAR (R20): the BDF corrector-matrix build + LU
+    /// (`nicomcof.c:65-115`); order 1 falls through to the same block
+    /// (C's case 1 is commented out) and reduces to backward Euler,
+    /// because `delta_old[0] = h` at this point (`dctran.c:740,763`).
+    // The GEAR loops keep the C index structure of `nicomcof.c:67-115`
+    // (matrix build, LU, substitutions) so the 1:1 correspondence with
+    // the reference stays readable; an iterator rewrite would obscure it.
+    #[allow(clippy::needless_range_loop)]
     fn ni_com_cof(&mut self) {
         let h = self.delta;
-        self.ag = match self.order {
-            1 => [1.0 / h, -1.0 / h],
-            _ => [2.0 / h, 1.0],
-        };
+        match self.method {
+            Method::Trap => {
+                // C writes only `CKTag[0..1]` for trap; the upper slots
+                // are never read there. Order 2 is the theta method
+                // (`nicomcof.c:42-45`): `xmu = 0.5` is the trapezoid,
+                // `xmu = 0` backward Euler, `xmu < 0.5` damps stiff modes.
+                let (a0, a1) = match self.order {
+                    1 => (1.0 / h, -1.0 / h),
+                    _ => (1.0 / (h * (1.0 - self.xmu)), self.xmu / (1.0 - self.xmu)),
+                };
+                self.ag[0] = a0;
+                self.ag[1] = a1;
+            }
+            Method::Gear => {
+                let mut ag = [0.0f64; 7];
+                ag[1] = -1.0 / h;
+                let order = usize::try_from(self.order).unwrap_or(1);
+                // The corrector matrix (`nicomcof.c:67-85`): row 0 all
+                // ones, column 0 (rows 1..=order) zero, and
+                // `mat[j][i] = (Σ_{k<i} delta_old[k] / h)^j`. The C
+                // comment at `:71-77` explains the ratio scaling (h^7
+                // would underflow).
+                let mut mat = vec![vec![0.0f64; order + 1]; order + 1];
+                for i in 0..=order {
+                    mat[0][i] = 1.0;
+                }
+                let mut arg = 0.0;
+                for i in 1..=order {
+                    arg += self.delta_old[i - 1];
+                    let mut arg1 = 1.0;
+                    for j in 1..=order {
+                        arg1 *= arg / h;
+                        mat[j][i] = arg1;
+                    }
+                }
+                // No-pivoting LU (`:94-101`); the first column is the
+                // special case `1 0 0 …`, so both loops start at 1.
+                for i in 1..=order {
+                    for j in (i + 1)..=order {
+                        mat[j][i] /= mat[i][i];
+                        for k in (i + 1)..=order {
+                            mat[j][k] -= mat[j][i] * mat[i][k];
+                        }
+                    }
+                }
+                // Forward substitution (`:103-107`).
+                for i in 1..=order {
+                    for j in (i + 1)..=order {
+                        ag[j] -= mat[j][i] * ag[i];
+                    }
+                }
+                // Backward substitution (`:109-115`).
+                ag[order] /= mat[order][order];
+                for i in (0..order).rev() {
+                    for j in (i + 1)..=order {
+                        ag[i] -= mat[i][j] * ag[j];
+                    }
+                    ag[i] /= mat[i][i];
+                }
+                self.ag = ag;
+            }
+        }
     }
 
     /// `CKTsetBreak` (`cktsetbk.c:20-110`): add a breakpoint. Ignored when
@@ -800,10 +916,20 @@ fn tran_ref(nc: &NonlinearCircuit) -> Result<&TranRun> {
         .ok_or_else(|| Error::new("internal: '.tran' run without run state"))
 }
 
+/// The progress-callback throttle (R22): a further sample only once the
+/// simulated time has advanced by this fraction of `Tstop` since the
+/// previous sample (the first sample at t = 0 is unconditional).
+const PROGRESS_STEP: f64 = 0.01;
+
 /// The `.tran` driver (`dctran.c`): the pre-tran op, the initialization,
 /// the t = 0 dump and the nextTime/trial loop with the truncation control.
+/// `progress` (R22, optional) observes the run: a first sample at t = 0,
+/// then one per `PROGRESS_STEP`·`Tstop` of simulated-time advance.
 /// Returns the accepted timepoints and their snapshots.
-pub(crate) fn run(circuit: &Circuit) -> Result<TranSolution> {
+pub(crate) fn run(
+    circuit: &Circuit,
+    mut progress: Option<&mut dyn FnMut(TranProgress)>,
+) -> Result<TranSolution> {
     let spec = match circuit.tran {
         Some(s) => s,
         None => {
@@ -856,6 +982,8 @@ pub(crate) fn run(circuit: &Circuit) -> Result<TranSolution> {
     // The nextTime/trial loop. The t = 0 point is dumped by the first
     // `nextTime` entry (non-uic: `time >= tstart` at time = 0 —
     // `dctran.c:496-499`); there is no separate pre-loop dump.
+    // `-inf` makes the first loop iteration emit the t = 0 sample (R22).
+    let mut last_progress = f64::NEG_INFINITY;
     loop {
         // nextTime (`dctran.c:429-628`).
         let (dump, end) = {
@@ -874,6 +1002,20 @@ pub(crate) fn run(circuit: &Circuit) -> Result<TranSolution> {
             let end = tr.time >= tr.tstop || almost_equal_ulps(tr.time, tr.tstop, 100);
             (dump, end)
         };
+        // The progress callback (R22): the first sample at t = 0 (so the
+        // consumer learns `Tstop` before any step), then one per
+        // `PROGRESS_STEP`·`Tstop` of simulated-time advance. The callback
+        // observes only; it cannot abort the run.
+        if let (Some(cb), Some(tr)) = (progress.as_mut(), nc.tran.as_ref()) {
+            if tr.time - last_progress >= PROGRESS_STEP * tr.tstop {
+                cb(TranProgress {
+                    time: tr.time,
+                    tstop: tr.tstop,
+                    points: tr.times.len(),
+                });
+                last_progress = tr.time;
+            }
+        }
         if dump {
             let time = tran_ref(&nc)?.time;
             let snap = build_snapshot(&nc, time, circuit)?;
@@ -1033,17 +1175,21 @@ pub(crate) fn run(circuit: &Circuit) -> Result<TranSolution> {
             }
 
             // The two-strikes rule (`dctran.c:992-1007`).
+            let mut collapse = false;
             {
                 let tr = tran_mut(&mut nc)?;
                 if tr.delta <= tr.delmin {
                     if old_delta > tr.delmin {
                         tr.delta = tr.delmin;
                     } else {
-                        return Err(Error::new(
-                            "timestep too small during '.tran' — circuit may be unstable or contain a loop of ideal elements",
-                        ));
+                        collapse = true;
                     }
                 }
+            }
+            if collapse {
+                return Err(Error::new(
+                    "timestep too small during '.tran' — circuit may be unstable or contain a loop of ideal elements",
+                ));
             }
         }
     }

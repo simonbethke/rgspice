@@ -24,12 +24,20 @@ Stage status and overall plan: `porting-plan.md`.
 - Statements (logical lines) are either dot-statements or device lines.
   Order between them is insignificant; dot-statement keywords are
   **case-insensitive**; node and device names are **case-sensitive**.
+- **Title line**: the first line of the deck is the title (LTspice/ngspice
+  convention, `inpcom.c` "skip title line"). Unless it starts with `.`, it
+  is never parsed: a plain-text or `*`-comment title is skipped, and a
+  **device on line 1 is not simulated** (LTspice and ngspice both skip line
+  1 unconditionally). A dot-statement on line 1 is still parsed — a lenient
+  rgspice extension (LTspice would treat it as the title and report "No
+  analysis request found"). The first line never sets `title`; only the
+  `.title` directive does.
 
 ### Accepted dot-statements (S1)
 
 | Statement | Effect |
 | --- | --- |
-| `.title <text…>` | Stored, echoed in the result's `title`. At most once. |
+| `.title <text…>` | Stored, echoed in the result's `title`. At most once. (The deck's first line is the title even without this directive — see grammar.) |
 | `.op` | Declares the DC operating-point analysis. At most once; **required** (S1 supports no other analysis). |
 | `.options key=value …` | See "S1 — options" (S2 additions: "S2 — options"). |
 | `.model <name> <type> [params…]` | See "S2 — model statements". |
@@ -64,7 +72,7 @@ Stage status and overall plan: `porting-plan.md`.
 | --- | --- | --- | --- | --- |
 | `R` | resistor | `Rn a b <R>` | `<R>` ohms, must be **> 0** | G-stamp |
 | `C` | capacitor | `Cn a b <C>` | `<C>` farads, must be **> 0** | **open circuit** (no stamp, `i(Cn)=0`) — verified: `capload.c:30` only acts under `MODETRAN|MODEAC|MODETRANOP` |
-| `L` | inductor | `Ln a b <L> [Rser=<R>]` | `<L>` henries, must be **> 0**; optional `Rser=<R>` (LTspice ESR, R15): ohms, must be **≥ 0**, key case-insensitive, exactly one, as the 4th token; value at a value position (`.param` substitution applies) | **short circuit** with a free branch-current unknown — verified: `indload.c:93-127` (`MODEDC` → `req=0`,`veq=0`); with `Rser` the branch row is `v(a) − v(b) = Rser·i` (see "R15") |
+| `L` | inductor | `Ln a b <L> [Rser=<R>]` | `<L>` henries, must be **> 0**; optional `Rser=<R>` (LTspice ESR, R15): ohms, must be **≥ 0**, key case-insensitive, exactly one, as the 4th token; value at a value position (`.param` substitution applies) | **short circuit** with a free branch-current unknown — verified: `indload.c:93-127` (`MODEDC` → `req=0`,`veq=0`); with `Rser` the branch row is `v(a) − v(b) = Rser·i` (see "R15"); in `.tran` loads `Rser` adds to the companion conductance (see "R15", "S3 — integration") |
 | `V` | ideal voltage source | `Vn a b <V>` \| `Vn a b DC <V> [AC <V>]` \| `Vn a b <V> AC <V>` \| `Vn a b AC <V>` (dc value = 0) \| `Vn a b [DC <V>] FUNC(<args>) [AC <V>]` (func evaluated at t=0, see "Functional sources (t=0 evaluation)") | `<V>` volts, may be negative; the `AC` value is parsed but **ignored in `.op`** | adds a branch-current unknown; stamps below |
 | `I` | ideal current source | same source syntax as `V` with `<I>` amps | as `V` | rhs only, no new unknown |
 
@@ -223,7 +231,10 @@ A[j][j] -= Rser
 unmodified branch unknown, positive a→b. This modeling is mathematically
 identical to an explicit split node (L from a to m, Rser from m to b); it
 avoids a generated node name (no leak in `v()` waveforms, no renaming in
-subcircuits).
+subcircuits). In `.tran` loads the same modeling applies to the companion
+stamp: `req = ag[0]·L + Rser` with the unchanged ideal-L `veq` (R20; see
+"S3 — integration") — identical to an explicit series resistor in series
+with the inductor.
 
 **Voltage source** `V a b <V>`, branch unknown `j` (`vsrcload.c:46-49`,
 value at `vsrcload.c:75-83`):
@@ -368,6 +379,8 @@ for whole-netlist/solve errors.
 | unknown `.options` key | `unknown .options key '<key>'` |
 | malformed `.options` entry | `invalid .options entry '<tok>' (expected 'key=value')` |
 | non-numeric option value | `invalid option value '<v>' for key '<key>'` |
+| `method` value other than `trap`/`gear` (R20, matched case-insensitively) | `invalid option value '<v>' for key 'method' (expected 'trap' or 'gear')` |
+| `xmu` value ≥ 1 (R20; C divides by zero instead — recorded divergence) | `invalid option value '<v>' for key 'xmu' (xmu must be < 1)` |
 | continuation with no previous line | `continuation '+' with no preceding line` |
 
 ## S1 — required test cases
@@ -376,7 +389,8 @@ All in `rgspice-core` unit tests (hand-computed, exact arithmetic).
 Every row that reaches a result or a solve-time check (1–13, 20, 23, 24 and
 25) also contains `.op`; it is omitted from the abridged netlists for
 readability (row 21 lists it). Row 19 deliberately lacks `.op`; rows
-14–18 and 22 fail during parsing.
+14–18 and 22 fail during parsing. Row 26 lists `.op` inline because the
+behavior under test is the line position of the first deck line.
 
 | # | test | netlist (abridged) | expected |
 | --- | --- | --- | --- |
@@ -405,6 +419,7 @@ readability (row 21 lists it). Row 19 deliberately lacks `.op`; rows
 | 23 | `suffix_trailing_junk` | `V1 1 0 5` `R1 1 0 10PF` | v1=5, i(R1)=5e11, i(V1)=−5e11 (trailing `F` ignored: `10PF` = 10p) |
 | 24 | `func_source_t0` | `V1 1 0 SINE(0 1 1k 0 0 90)` `R1 1 0 1k` | v1=1, i(R1)=+1e-3, i(V1)=−1e-3 (t=0: `Vo + Va·sin(90°)` = 1) |
 | 25 | `func_source_dc_wins` | `V1 1 0 DC 5 SINE(0 1 1k)` `R1 1 0 1k` | v1=5, i(R1)=+5e-3, i(V1)=−5e-3 (explicit DC wins, `vsrcload.c:75-83`) |
+| 26 | `title_line_first_line` | (a) `My amplifier` + `V1 1 0 5` `R1 1 0 1k` `.op`; (b) `* my comment` + same; (c) `V1 1 0 5` `R1 1 0 1k` `.op`; (d) `.op` + same | (a)/(b) v1=5 (title skipped); (c) v1=0 (device on line 1 not simulated); (d) v1=5 (dot-first is a lenient extension) |
 
 ## S2 — model statements
 
@@ -2605,6 +2620,51 @@ All in `rgspice-core` unit tests (`collect_*`). All solved netlists include
 | 6 | `collect_fail_fast_default_unchanged` | same multi-error deck as row 1 through `simulate` | first error only: `unsupported statement '.foo' (not yet implemented)` (line 5) — pass A (unsupported statements) runs before pass 2b (device values), so the fail-fast error precedes `invalid value 'xyz'` |
 | 7 | `collect_error_cap_50` | 55 malformed `R` lines + `V1 1 0 5` + `.op` | exactly 50 collected errors |
 
+## R22 — `.tran` progress callback (`simulate_with_progress`)
+
+### API
+
+- `rgspice_core::simulate_with_progress(input: &str, progress: &mut dyn
+  FnMut(TranProgress)) -> Result<SimulationResult>`, re-exported from
+  `rgspice-sim`. Same parse/solve/report pipeline as `simulate`; the
+  callback only observes the run and cannot influence it.
+- `TranProgress { time: f64, tstop: f64, points: usize }`: `time` the
+  current simulated time (seconds, monotonically non-decreasing over the
+  run), `tstop` the deck's `Tstop` (constant for the whole run, so the
+  consumer can render `time / tstop`), `points` the timepoints dumped so
+  far (the eventual `SimulationResult::times` length at this point of the
+  run).
+
+### Callback semantics
+
+- **First sample at t = 0**, before any step runs, so the consumer learns
+  `tstop` immediately — also with `uic`, whose first dump is at t > 0.
+- **Throttling**: further samples only when the simulated time has
+  advanced by at least **1 % of `Tstop`** since the previous sample. A
+  run therefore produces at most 101 samples; adaptive step control means
+  the spacing in wall-clock time is uneven and a single large step may
+  skip several 1 % marks (a sample then reports the advanced time).
+- **`.op` runs never invoke the callback** (single solve, nothing to
+  throttle). Runs that fail before or inside the `.tran` loop (parse
+  errors, op non-convergence, `timestep too small`, …) simply return
+  `Err`; samples already emitted stay emitted.
+- **No cancellation**: the callback returns `()` and cannot abort the
+  run. A step-driven API enabling cancellation is a future open task
+  (`open-tasks.md`, R23).
+- A final sample exactly at `Tstop` is **not guaranteed** (the throttle
+  may skip it); the returned `SimulationResult` carries the full result.
+
+### R22 — required test cases
+
+All in `rgspice-core/src/tests/tran.rs` (`tran_progress_*`).
+
+| # | test | netlist (abridged) | expected |
+| --- | --- | --- | --- |
+| 1 | `tran_progress_monotonic_bounded` | RC deck, `.tran 1u 10u` | first sample `time = 0`, `points = 0`, `tstop = 10u`; `time`/`points` non-decreasing; `time ≤ tstop`; sample count in 1..=101 |
+| 2 | `tran_progress_op_never_fires` | `.op` divider deck | `Ok`, callback count 0 |
+| 3 | `tran_progress_parse_error_no_call` | `R1 1 0 xyz` (no `.op`/`.tran`) | `Err` (parse), callback count 0 |
+| 4 | `tran_progress_error_mid_run` | the #14 two-ideal-source deck (`uic`) | `Err` `timestep too small …`, at least one sample emitted (t = 0) |
+
 ## R11 — `K` mutual inductances
 
 ### Grammar
@@ -2720,6 +2780,18 @@ identical to an explicit split node, without a generated node name.
 (`ind.c:14-18`), so there is no C reference — this is a compatibility
 feature, not a bug fix. It unblocks the webspice `Lumex.asc` netlist.
 
+**Scope extension (2026-12-11, R20, user decision):** `Rser` applies in
+`.tran` too — the companion conductance becomes `ag[0]·L + Rser` (`veq`
+unchanged; see "S3 — integration"), identical to an explicit series
+resistor. Before this, `.tran` silently ignored `Rser`, which made the
+k=1 Lumex output transformer unstable: the push-pull differential mode
+(i1 = −i2) sees `L − M = 0` inductance, and without the winding
+resistance the MNA is near-singular (pivot above the absolute `pivtol`
+but tiny) → growing error → two-strikes `timestep too small`. LTspice
+applies `Rser` and is stable. Bisection on the reduced pair deck:
+k=1 with `Rser` ignored collapses; k=1 with explicit 10 Ω series
+resistors is stable; k=0.999 is stable either way (`open-tasks.md` R20).
+
 ### Grammar
 
 - Form: `Ln a b <L> Rser=<R>` — the `Rser=<R>` token, if present, is the
@@ -2755,6 +2827,7 @@ In `.op` the inductor is still a short, so the branch row reads
 | 6 | `rser_other_param_rejected` | `L1 1 2 10 IC=1` and `R1 1 0 1k Rser=5` | `unsupported parameter 'IC=1' ...` / `unsupported parameter 'Rser=5' ...` |
 | 7 | `rser_malformed_positions` | `L1 1 2 Rser=5` and `L1 1 2 10 Rser=5 Rser=5` | `not a valid device line: '<line>'` |
 | 8 | `rser_subckt_renamed` | subckt body `L1 1 2 10 Rser=5`, instantiated + `.op` | `Ok` |
+| 9 | `rser_tran_matches_explicit_series` | `.tran 100u 50m uic` + `V1 1 0 10` + `R1 2 0 90` + `L1 1 2 1 Rser=10`, vs. the split deck `R2 1 3 10` + `L1 3 2 1` | both: `i(L1)` identical between decks and matching the analytic `0.1·(1 − e^(−100t))` (R20) |
 
 ## R16 — multi-inductor `K` lines (LTspice variable-length syntax)
 
@@ -3055,14 +3128,38 @@ New keys (the existing `chgtol`/`trtol` keys become live):
 | `maxord` | int | 2 | maximum integration order; clamped to [1, 6] with a warning | `cktinit.c:64`, `cktsopt.c:123-133` |
 | `chgtol` | real | 1e-14 | charge tolerance of the truncation control | `cktinit.c:51`, `cktsopt.c:278` |
 | `trtol` | real | 7 | truncation-error overestimation factor | `cktinit.c:53`, `cktsopt.c:277` |
+| `method` | trap/gear | trap | `.tran` integration method (R20) | `cktinit.c:62`, `cktsopt.c:141-146` |
+| `xmu` | real | 0.5 | trapezoidal damping coefficient — theta method, trap order 2 only (R20) | `cktntask.c:122`, `cktsopt.c:120-121`, `:308` |
 
 - maxord clamp warnings (rgspice wording; C: `cktsopt.c:128,132`):
   `option 'maxord' < 1 not allowed — set to 1` and
   `option 'maxord' > 6 not allowed — set to 6`, into `warnings`.
-- `xmu` (the trapezoidal coefficient): fixed at **0.5** in S3 (C default,
-  `cktinit.c:66`); the `xmu` option is out of scope.
-- `method` (trap/gear): S3 is **trapezoidal only**; the `method` option
-  and gear integration are out of scope (a later stage).
+- `xmu` (R20): the trapezoidal damping coefficient. Trap order 2 becomes
+  the theta method `q_k − q_{k−1} = h·[(1−xmu)·i_k + xmu·i_{k−1}]`
+  (`nicomcof.c:42-45`: `ag[0] = 1/(h·(1−xmu))`, `ag[1] = xmu/(1−xmu)`):
+  `xmu = 0.5` (default; C default `cktntask.c:122`) is the standard
+  trapezoid, `xmu = 0` backward Euler, and `xmu < 0.5` is slightly more
+  implicit, damping the stiff current ringing the trapezoid preserves
+  (C comment `cktntask.c:116-121`: „xmu=0.49: good damping of current
+  ringing"). Affects **trap order 2 only** — GEAR and trap order 1 ignore
+  `xmu` (order 1 is already backward Euler; GEAR has its own BDF
+  damping). Recorded divergence: C accepts any real value
+  (`cktsopt.c:308`, no range check) but `xmu >= 1` divides by zero at
+  `nicomcof.c:43-44` (infinite `ag`); rgspice rejects `xmu >= 1` with
+  `invalid option value '<v>' for key 'xmu' (xmu must be < 1)`.
+- `method` (R20): `.tran` integration method — **trap** (default;
+  trapezoidal, orders 1–2) or **gear** (BDF corrector; `NIcomCof`
+  supports orders 1–6, but the order-raise path of "S3 — truncation
+  error control" only ever reaches 2 for both methods, `dctran.c:915`).
+  C matches the value `trap` as a 4-character prefix and `gear` exactly,
+  case-sensitively (`cktsopt.c:141-146`); anything else → `E_METHOD`.
+  rgspice accepts `trap`/`gear` case-insensitively (recorded divergence —
+  all rgspice option keys are case-insensitive; no semantic effect on
+  accepted decks); any other value → error `invalid option value '<v>'
+  for key 'method' (expected 'trap' or 'gear')`. GEAR is the damping
+  scheme for stiff inductive kickback (the Lumex R20 case): BDF2 is
+  L-stable and damps the trap ringing on the output-transformer
+  windings that plain trap cannot resolve.
 - `newtrunc`: always the classic (0) truncation path (`ckttrunc.c:22`);
   the option is out of scope.
 
@@ -3149,15 +3246,29 @@ coefficients = parsed arguments, `tstep`/`tstop` = `.tran` Tstep/Tstop):
 The per-step solve is **Newton only** — the gmin/source-stepping ladder of
 `.op` (`cktop.c`) applies to the initial op, not to tran steps.
 
-Integration method: **trapezoidal**, order 1 or 2 (C: `nicomcof.c:32-50`).
-There is **no separate "backward Euler" method** in ngspice — order 1
-*is* backward Euler (`nicomcof.c:37-40`: `ag = {1/h, −1/h}`).
+Integration method: **trap** (default; trapezoidal, order 1 or 2; C:
+`nicomcof.c:32-50`) or **gear** (`.options method=gear`, R20; BDF
+corrector, C: `nicomcof.c:52-116`). There is **no separate "backward
+Euler" method** in ngspice — order 1 *is* backward Euler
+(`nicomcof.c:37-40`: `ag = {1/h, −1/h}`). The order-raise path reaches
+order 2 at most, for both methods (`dctran.c:915-926`).
 
-Coefficients (h = delta, xmu = 0.5):
+Coefficients (h = delta, xmu = the `.options` value, default 0.5):
 
-- Order 1: `ag[0] = 1/h`, `ag[1] = −1/h` (`nicomcof.c:38-39`).
-- Order 2: `ag[0] = 1/(h·(1−xmu)) = 2/h`, `ag[1] = xmu/(1−xmu) = 1`
-  (`nicomcof.c:43-44`).
+- Order 1 (both methods): `ag = [1/h, −1/h]` — backward Euler
+  (`nicomcof.c:38-39`; the GEAR order-1 matrix build reduces to the same
+  pair because `delta_old[0] = h` at `NIcomCof` time).
+- Trap order 2: `ag[0] = 1/(h·(1−xmu))`, `ag[1] = xmu/(1−xmu)`
+  (`nicomcof.c:43-44`; at the default `xmu = 0.5` this is the trapezoid
+  `ag = [2/h, 1]`).
+- GEAR orders 2–6 (`nicomcof.c:65-115`): `ag` zeroed (7 slots),
+  `ag[1] = −1/h`; then the corrector matrix `mat[0..order][0..order]`
+  with row 0 all ones, column 0 (rows 1..order) zero, and
+  `mat[j][i] = (Σ_{k<i} delta_old[k] / h)^j` for `j, i = 1..order`
+  (the C comment at `:71-77` explains the ratio scaling); no-pivoting
+  LU (the first column is the special case `1 0 0 …`, so the loops start
+  at 1), forward and backward substitution → `ag[0..order]`. With
+  uniform steps and order 2 this is BDF2: `ag = [3/(2h), −2/h, 1/(2h)]`.
 
 State variables per C/L instance (C: `capdefs.h`/`inddefs.h`):
 
@@ -3180,11 +3291,15 @@ Capacitor stamp (C: `capload.c:52-79` + `niinteg.c:25-40,77-78`):
 - `q_n = C·vcap`, where `vcap` is the previous-iterate capacitor voltage
   (the `rhsOld` difference; `CAPinitCond` under the seeding conditions of
   "S3 — first-step history").
-- Order 1: `ccap = ag[0]·q_n + ag[1]·q_p` (`niinteg.c:28-29`);
-  order 2: `ccap = −ccap_prev·ag[1] + ag[0]·(q_n − q_p)`
+- Trap order 1: `ccap = ag[0]·q_n + ag[1]·q_p` (`niinteg.c:28-29`);
+  trap order 2: `ccap = −ccap_prev·ag[1] + ag[0]·(q_n − q_p)`
   (`niinteg.c:32-34`, `ccap_prev = state1[ccap]`).
+- GEAR (any order 1–6): `ccap = Σ_{i=0..order} ag[i]·states[i][q]`
+  (`niinteg.c:42-64` — the sum over the whole state ring, no `ccap_prev`
+  term). Order 2, uniform steps: `ccap = (3·q_n − 4·q_p + q_pp)/(2h)`
+  (BDF2).
 - `geq = ag[0]·C` (companion conductance), `ceq = ccap − ag[0]·q_n`
-  (`niinteg.c:77-78`).
+  (`niinteg.c:77-78`, both methods).
 - Stamp: `G[pos,pos] += geq`, `G[neg,neg] += geq`, `G[pos,neg] −= geq`,
   `G[neg,pos] −= geq`; `rhs[pos] −= ceq`, `rhs[neg] += ceq`
   (`capload.c:74-79`).
@@ -3202,12 +3317,24 @@ Inductor stamp (C: `indload.c:38-50,93-127`): the branch row is
 `v(a) − v(b) = (L/m)·i + veq` with `NIintegrate` over the flux state
 (`indload.c:113`, `cap = L/m`):
 
-- Order 1: `volt = ag[0]·flux_n + ag[1]·flux_p` →
+- Trap order 1: `volt = ag[0]·flux_n + ag[1]·flux_p` →
   `v(a) − v(b) = (L/h)·i_n − (L/h)·flux_p` (backward Euler).
-- Order 2: `volt = −volt_prev·ag[1] + ag[0]·(flux_n − flux_p)` →
+- Trap order 2: `volt = −volt_prev·ag[1] + ag[0]·(flux_n − flux_p)` →
   `v(a) − v(b) = (2L/h)·i_n − i_p·(2L/h)·… ` — the exact C form is
   `volt = −state1[volt]·ag[1] + ag[0]·(state0[flux] − state1[flux])`
   (`niinteg.c:32-34` with the flux states), stamped as the branch rhs.
+- GEAR (any order): `volt = Σ_{i=0..order} ag[i]·states[i][flux]`
+  (`niinteg.c:42-64` with the flux states), stamped as the branch rhs —
+  the same sum as the capacitor, over the flux states.
+- **`Rser` (R15/R20, LTspice-specific — no C reference):** `req` gains the
+  series resistance — `req = ag[0]·(L/m) + Rser` — while `veq` (the
+  `NIintegrate` rhs) is unchanged: an explicit series resistor is stamped
+  as a plain conductance, so the series combination just adds `Rser` to
+  the companion conductance. Identical results to an explicit split node
+  (matching the `.op` Rser stamp); `Rser=0`/absent: unchanged. This closes
+  the k=1 Lumex instability (the push-pull differential mode sees
+  `L − M = 0` inductance and needs the winding resistance —
+  `open-tasks.md` R20).
 - The first-iteration seeding rules mirror the capacitor (flux from
   `rhsOld[brEq]` without uic — `indload.c:41-49`; from `INDinitCond`
   with uic; `state1[flux]` copied in the first `MODEINITTRAN` iteration —
@@ -3368,10 +3495,17 @@ first timepoint without a check):
   - divided differences over `states[0] … states[order+1]` **inclusive**
     (order 1 → 3 buffers, order 2 → 4) with the `CKTdeltaOld` history
     (`:44-59`: the inner loop reads `diff[i+1]` up to `i = order`);
-  - `factor = trapCoeff[order−1]`: order 1 → 0.5, order 2 → the C
-    literal `0.08333333333` (`:32-35`, `:65-67`; not the exact 1/12);
-  - `del = trtol·tol / MAX(abstol, factor·|diff[0]|)` (`:69`); order 2 →
-    `del = sqrt(del)` (`:70-71`);
+  - `factor` is method-dependent (`:60-67`): trap →
+    `trapCoeff[order−1]`: order 1 → 0.5, order 2 → the C literal
+    `0.08333333333` (`:32-35`; not the exact 1/12). gear →
+    `gearCoeff[order−1]` from the C table `[.5, .2222222222,
+    .1363636364, .096, .07299270073, .05830903790]` (`:24-31`);
+  - `del = trtol·tol / MAX(abstol, factor·|diff[0]|)` (`:69`); the
+    order root (`:70-76`, both methods): order 2 → `del = sqrt(del)`,
+    order 3 → `del = cbrt(del)`, order > 3 →
+    `del = exp(log(del)/order)`. The root ladder above order 2 is
+    unreachable through the driver (the order raise stops at 2), but is
+    ported as in C;
   - `*timeStep = MIN(*timeStep, del)` (`:77`).
 - **Accept**: `newdelta > 0.9·delta` (`:894`). Then the order-raise test
   (`:915-926`): if order == 1 and maxord > 1: re-run `CKTtrunc` with
@@ -3498,3 +3632,6 @@ All in `rgspice-core` (`.tran` analyses), except where noted:
 | 23 | `tran_mutual_series_rl_analytic` (R21) | `V1 1 0 5`; `R1 1 2 1k`; `L1 2 3 1m`; `L2 3 0 1m`; `K1 L1 L2 1`; `.tran 100n 2u uic` | series-aiding pair: total `L1+L2+2M = 4 mH`; `i(L1)` follows `5 mA·(1 − e^(−t/4 µs))` at the sample points (tolerance 1e-6 A). The same deck without the `K` line gives `τ = 2 µs` — the K line doubles the time constant (the stamp and the mutual flux seed both matter) |
 | 24 | `tran_mutual_multi_line_pairwise` (R21) | three 1 mH inductors in series (`L1 2 3`, `L2 3 4`, `L3 4 0`), `K1 L1 L2 L3 1`, same `V1`/`R1`, `.tran 100n 3u uic` | all three pairs stamped: total `3L + 6M = 9 mH`; `i(L1)` follows `5 mA·(1 − e^(−t/9 µs))` (a dropped pair would change τ; the Lumex `K1 L1 L2 L5 1` shape) |
 | 25 | `tran_mutual_couples_secondary` (R21) | `V1 1 0 5`; `R1 1 2 100`; `L1 2 0 1m`; `L2 3 0 1m`; `R2 3 0 1k`; `K1 L1 L2 1`; `.tran 100n 100u uic` | 1:1 coupled windings (`k=1`, `L1=L2` ⇒ `v(3) = v(2)`): `v(3)` jumps to ≈ 4.5 V (reflected load) and decays to < 0.1 V; the same deck **without** the `K` line keeps `v(3) ≡ 0` (isolated, undriven secondary — the Lumex `v(OUT1)`/`v(OUT2)` symptom) |
+| 26 | `tran_gear_order2_matches_bdf2` (R20) | RC deck, `.options method=gear maxord=2`, truncation-friendly (large time constant); plus the same deck with `maxord=1` | order 2: `i(C)` at the sample points matches the BDF2 recursion `i_k = (3·q_k − 4·q_{k−1} + q_{k−2})/(2h)` recomputed in the test from the rgspice `times`/`v(2)` samples (self-consistency, like #7); order 1: GEAR reduces to backward Euler — the `method=gear maxord=1` waveforms are **identical** to the plain-trap `maxord=1` waveforms (`nicomcof.c:55-58` fall-through) |
+| 27 | `tran_gear_damps_stiff_ringing` (R20) | stiff series-L deck (the Lumex mechanism, linearized): `V1 1 0 PULSE(0 10 0 1n 1n 1m 2m)`; `L1 1 2 1u`; `C1 2 0 1p`; `.tran 100n 100u` — run twice, default (trap) and `method=gear` | the 1 ns edge excites the 1µ/1p series resonance (6.3 ns period — stiff against the ~100 ns solver step): both runs complete, all samples finite; trap is non-dissipative → the ringing persists at full amplitude to the end (last-10 % window max > 15 V); gear (BDF2, L-stable) damps the stiff mode → `v(2)` settles at the 10 V DC point (last-10 % max < 10.5 V; the pulse holds 10 V, PW = 1 m > Tstop, the cap blocks the DC current). The full Lumex deck collapses under trap at t≈0.2924 s; gear alone only delays the collapse (t≈0.4839 s); `method=gear trtol=1` and `maxord=1` complete the full 1.0 s in the LTspice-driven limit-cycle range (`v(50)` ≈ 10 ↔ 631 V — the oscillation is physical, native verification + corrected resolution in `open-tasks.md` R20) |
+| 28 | `tran_xmu_damps_stiff_ringing` (R20) | the same stiff 1µ/1p resonance deck as #27 with `.options xmu=0.49` | both runs complete, all samples finite and < 25 V; `xmu=0.49` (theta method — slightly more implicit than the trapezoid) damps the stiff ringing → `v(2)` settles at the 10 V DC point (last-10 % window max < 10.5 V), like GEAR does. Option-level unit tests: `xmu=1` rejected (`xmu must be < 1`), `xmu=0.49` accepted, default 0.5 |

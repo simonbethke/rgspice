@@ -48,7 +48,9 @@ ever disagree, `netlist-subset.md` and the code win. Stage status and plan:
   - **`.tran Tstep Tstop [Tstart [Tmax]] [uic]`** (S3): transient analysis
     with automatic step control and truncation-error estimation
     (`chgtol`/`trtol`), **trapezoidal integration of order 1 and 2**
-    (order 1 = backward Euler; no separate BE method, as in C), C/L
+    (order 1 = backward Euler; no separate BE method, as in C) or **BDF
+    corrector** via `.options method=gear` (R20; L-stable damping for
+    stiff inductive kickback), C/L
     companion models with state history, source functions (`PULSE`/`SINE`/
     `EXP`/`PWL`/`SFFM`/`AM`) evaluated at the current time, and `.ic`
     initial conditions. `Tstep = 0` is accepted as „not specified"
@@ -106,6 +108,30 @@ pub fn simulate(input: &str) -> Result<SimulationResult>;
 /// one-element `Vec`). The fail-fast `simulate` is unchanged.
 pub fn simulate_collect(input: &str) -> std::result::Result<SimulationResult, Vec<Error>>;
 
+/// Simulate a netlist with a **`.tran` progress callback** (R22):
+/// `progress` is invoked with a `TranProgress` sample before the first
+/// step (t = 0) and then whenever the simulated time has advanced by at
+/// least 1 % of `Tstop`. `.op` runs never invoke it. The callback
+/// observes only — it cannot abort the run (cancellation is a future
+/// task). The result is the same `SimulationResult` as [`simulate`].
+pub fn simulate_with_progress(
+    input: &str,
+    progress: &mut dyn FnMut(TranProgress),
+) -> Result<SimulationResult>;
+
+/// One progress sample of a running `.tran` (R22).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TranProgress {
+    /// Simulated time of the sample (s), monotonically non-decreasing;
+    /// the first sample is at t = 0.
+    pub time: f64,
+    /// The deck's `Tstop` (s), constant for the whole run.
+    pub tstop: f64,
+    /// Timepoints dumped so far (the eventual `times` length at this
+    /// point of the run).
+    pub points: usize,
+}
+
 /// Result alias used throughout rgspice.
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -160,6 +186,13 @@ pub struct Error {
   messages, same `Error` shape, but the error list is sorted by line and
   may hold up to 50 parse errors. Full contract in `netlist-subset.md`,
   "R10 — Multi-error collection at the parse level".
+- `simulate_with_progress` (R22) is the progress-observing variant: same
+  fail-fast semantics as `simulate`, plus throttled `TranProgress`
+  callbacks (first at t = 0, then per ≥1 % of `Tstop` simulated-time
+  advance; at most 101 samples; `.op` never fires). A final sample at
+  `Tstop` is not guaranteed. Full contract in `netlist-subset.md`,
+  "R22 — `.tran` progress callback". Cancellation via the callback is
+  not possible by design (future step-driven API, `open-tasks.md` R23).
 - Output is **structured numbers only** — never ngspice log text (a
   documented non-goal).
 
@@ -214,11 +247,16 @@ i(R2) = 0.001
   `[A-Za-z0-9_]+`; device names must be unique across the netlist. After
   T1b subcircuit flattening, expanded device names carry a dotted instance
   chain (`R.x1.R1`), so the name part may contain `.`.
+- **Title line**: the first line of the deck is the title (LTspice/ngspice
+  convention). Unless it starts with `.`, it is never parsed — a device on
+  line 1 is **not simulated** (matches LTspice/ngspice). A dot-statement on
+  line 1 is still parsed (lenient rgspice extension). The first line does
+  not set `title`; only `.title` does.
 - Statements may appear in any order; `.end` stops parsing.
 
 | Statement | Meaning |
 | --- | --- |
-| `.title <text…>` | Echoed in `SimulationResult::title`. At most once. |
+| `.title <text…>` | Echoed in `SimulationResult::title`. At most once. (The deck's first line is the title even without this directive — see above.) |
 | `.op` | The DC operating point. At most once, no arguments. Mutually exclusive with `.tran` (one analysis per netlist). |
 | `.tran Tstep Tstop [Tstart [Tmax]] [uic]` (S3) | Transient analysis. `Tstep`/`Tstop` required (Tstep first!); `Tstep = 0` is accepted as „not specified" (default `Tstop/1000`, divergence D10); `Tstart` gates output only (simulation starts at t = 0); `Tmax` caps the step; `uic` (case-insensitive) skips the DC op and uses `.ic`/device `ic=` initial conditions. Exact validation messages: `netlist-subset.md`, "S3 — grammar and validation". |
 | `.ic V(<node>) = <value> [V(<node2>) = <value2> …]` (S3) | Initial conditions (S3). Only the `V(<node>)` form; several pairs per line. Unknown node → warning `IC on non-existent node '<name>', ignored`, pair skipped. With `.tran`: pins the node in the pre-tran op (without `uic`) or seeds the C/L history (with `uic`, capacitor `ic=` wins). In an `.op`-only deck: accepted and **ignored**. |
@@ -244,7 +282,7 @@ i(R2) = 0.001
 | --- | --- | --- | --- | --- |
 | `R` | resistor | `Rn a b <R>` | ohms, **> 0** | conductance stamp |
 | `C` | capacitor | `Cn a b <C>` | farads, **> 0** | **open circuit**, `i(Cn) = 0` |
-| `L` | inductor | `Ln a b <L> [Rser=<R>]` | henries, **> 0**; optional `Rser=<R>` (LTspice ESR, R15): ohms, **≥ 0**, key case-insensitive, value at a value position (`.param` substitution applies) | **short circuit** with free branch-current unknown; with `Rser` the branch row is `v(a) − v(b) = Rser·i` (identical results to an explicit series resistor) |
+| `L` | inductor | `Ln a b <L> [Rser=<R>]` | henries, **> 0**; optional `Rser=<R>` (LTspice ESR, R15): ohms, **≥ 0**, key case-insensitive, value at a value position (`.param` substitution applies) | **short circuit** with free branch-current unknown; with `Rser` the branch row is `v(a) − v(b) = Rser·i` (identical results to an explicit series resistor). `Rser` applies in `.tran` too: the stamp lives in the base MNA matrix, which every `.tran` load clones — the companion only adds the ideal-L term (`req = ag[0]·L`) on top (R20, verified) |
 | `V` | voltage source | `Vn a b <V>` or `Vn a b DC <V> [AC <V>]` (AC value parsed, ignored in `.op`) | volts, any sign | adds branch-current unknown |
 | `I` | current source | same forms as `V` | amps, any sign | RHS injection only |
 | `D` | diode (S2) | `Dn anode cathode <model> [params…]` | a **declared diode model** (`.model <name> d …`); a leading number sets `area` | nonlinear junction via the Newton ladder; `i(Dn)` positive anode → cathode |
@@ -339,7 +377,8 @@ Unknown key → error. Defaults in parentheses.
 | `chgtol` | 1e-14 | | `itl2` | 100 |
 | `trtol` | 7.0 | | `srcsteps` (alias `itl6`) | 1 |
 | `itl4` | 100 | | `maxord` | 2 |
-| `noopiter` | off (flag) | | `pivtol` | 1e-13 |
+| `method` | trap | | `noopiter` | off (flag) |
+| | | | `pivtol` | 1e-13 |
 | | | | `pivrel` | 1e-3 |
 
 `pivtol` still tunes the S1 direct path (LU singularity threshold: a pivot
@@ -353,10 +392,15 @@ K) and `tnom` (BJT/JFET model default).
 
 The `.tran` path (S3) additionally uses: `itl4` (transient Newton
 iteration limit), `maxord` (maximum integration order, clamped to [1, 6]
-with a warning), `chgtol`/`trtol` (truncation-error control,
-`netlist-subset.md`, "S3 — truncation error control"), `reltol`/`abstol`
-(tolerances in `CKTterr`). `pivrel` remains stored. `xmu` is fixed at 0.5;
-the `method`/`newtrunc` options are out of scope in S3.
+with a warning), `method` (integration method: `trap` — trapezoidal,
+orders 1–2, the default — or `gear` — BDF corrector, R20; the order-raise
+path reaches order 2 at most for both), `chgtol`/`trtol`
+(truncation-error control, `netlist-subset.md`, "S3 — truncation error
+control"), `reltol`/`abstol` (tolerances in `CKTterr`), `xmu`
+(trapezoidal damping coefficient, default 0.5; trap order 2 becomes the
+theta method — `xmu < 0.5` damps stiff ringing, `xmu >= 1` is rejected;
+R20). `pivrel` remains stored. The `newtrunc` option is out of scope in
+S3.
 
 ### Sign conventions (currents)
 
@@ -448,6 +492,7 @@ All failures return `Err(Error { message, line })`:
 | non-numeric value | `invalid value '<token>'` |
 | R/C/L value ≤ 0 | `'<name>: resistance value must be > 0'` (likewise `capacitance`, `inductance`) |
 | unknown `.options` key | `unknown .options key '<key>'` |
+| `method` value other than `trap`/`gear` (R20, matched case-insensitively) | `invalid option value '<v>' for key 'method' (expected 'trap' or 'gear')` |
 | duplicate device name | `duplicate device name '<name>'` |
 | D/Q/S/J line names an undeclared or wrong-type model (S2/R8) | `unknown model '<tok>'` |
 | model/instance parameter outside the S2 set (S2) | `parameter '<tok>' not supported` |

@@ -461,9 +461,11 @@ fn split_model_tokens(rest: &[String]) -> Vec<String> {
 
 /// Split the input into logical lines: join `+`-continuations, ignore
 /// comments and blank lines (comments do not break a continuation chain),
-/// and stop after `.end` (the rest of the input is ignored). `collector` is the
-/// active error collector: fail-fast aborts on the first problem, collect
-/// records it and skips the offending line.
+/// drop the title line (the first line unless it is a dot-statement —
+/// LTspice/ngspice convention), and stop after `.end` (the rest of the
+/// input is ignored). `collector` is the active error collector: fail-fast
+/// aborts on the first problem, collect records it and skips the offending
+/// line.
 fn logical_lines(input: &str, collector: &mut Collector) -> Result<Vec<Statement>> {
     let mut out: Vec<Statement> = Vec::new();
     let mut pending: Option<Statement> = None;
@@ -494,6 +496,14 @@ fn logical_lines(input: &str, collector: &mut Collector) -> Result<Vec<Statement
             if pending.is_none() {
                 flush(&mut out, &mut pending);
             }
+            continue;
+        }
+        // The first line of the deck is the title (LTspice/ngspice
+        // convention, ngspice `inpcom.c` "skip title line"): unless it is a
+        // dot-statement it is never parsed as a device. A dot-first deck
+        // keeps working (lenient rgspice extension — LTspice would drop the
+        // analysis instead).
+        if i == 0 && !t.starts_with('.') {
             continue;
         }
         if t.starts_with('+') {
