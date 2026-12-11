@@ -1201,8 +1201,10 @@ still errors; existing `.tran` validation tests unchanged.
 ## R20 — `.tran` timestep collapse on stiff high-inductance circuits (Lumex.asc) (limitation, investigation)
 
 **Status:** open — root cause of the error pattern identified and fixed
-2026-12-11 (see "Root cause"); the end-to-end Lumex verification stays
-pending (companion fixture, not in the repo).
+2026-12-11 (see "Root cause"); the end-to-end Lumex verification was run
+2026-12-11 in the webspice browser (wasm `2d990bc7`, hash-verified) and
+the full deck **still fails** — the fix alone does not close it (see
+"End-to-end verification").
 
 **Evidence:** webspice user report (2026-12-10): the browser `.tran` run of
 `webspice/Lumex.asc` (tube amp: 6× 12AX7 preamp + 4× E182CC output stage,
@@ -1271,6 +1273,33 @@ every trial (`tran.rs`) — each trial is a fresh `NIiter` (C-faithful).
 The pre-tran op and the `.op` chain still return the evaluation error
 directly. Contract: `netlist-subset.md` "S3 — step control" item 8;
 regression test `tran_expr_domain_error_recovers` (required test #22).
+
+**End-to-end verification (2026-12-11, webspice browser, wasm
+`2d990bc7` = R19+R20+R21, SHA-256 hash-verified against the build):**
+the full `Lumex.asc` deck (models inlined from the app model store:
+`MaxTubes.lib` + `pot`/`pot_log`; the deck's seven `µ`-suffixed cap
+values had to be repaired first — the committed file carried U+FFFD
+replacement chars instead of `µ`, fixed to ASCII `u` in webspice):
+
+- `.tran 0 5 4995m` (Tstep=0 → default `Tstop/1000` = 5 ms, R19):
+  accepted, run starts, fails after 21.8 s wall with
+  `timestep too small during '.tran'`.
+- `.tran 100u 5 4995m` (the original R20 baseline directive): fails
+  after 34.9 s wall — pre-fix the same deck failed in ~8 s, so the
+  fix changes the trajectory, but the collapse remains.
+- `.tran 100u 0.05 0`: **completes** (11.2 s) — unchanged vs. pre-fix.
+- `.tran 100u 0.1 0`: fails after 11.0 s — the failure point is
+  **unchanged** (between 0.05 s and 0.1 s of simulated time, exactly
+  as in the pre-fix T-bisection).
+
+Conclusion: the sticky-`eval_error` fix is necessary but not sufficient
+for the real deck; the late-onset collapse is the deeper mechanism
+recorded under "Mechanism (hypotheses, unverified)" below. R20 stays
+open. (R19 and R21 are unaffected by this result: Tstep=0 is accepted
+in the browser; the `K` stamping is active in every run but the full
+deck never completes, so an end-to-end waveform check of
+`v(OUT1)`/`v(OUT2)` stays blocked by this item — R21 remains verified
+by its unit tests #23–25.)
 
 **Mechanism (hypotheses, unverified):** the two-strikes rule (see
 `netlist-subset.md` „S3 — step control", item 10) fires when
