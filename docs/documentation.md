@@ -98,6 +98,14 @@ is the catalog of expected behavior per device family, plus netlists under
 
 ## Changelog
 
+- 2026-12-11 — R19 option (a): `.tran` accepts `Tstep = 0` as
+  „not specified" (LTspice compat), substituted with the internal
+  default `Tstop/1000`; negative `Tstep` still errors with the unchanged
+  message. `netlist-subset.md`: "S3 — grammar and validation" row split
+  (`Tstep < 0` / `Tstep = 0`) + new divergence D10 + test-table rows
+  11/21; `spec.md`: both `.tran` rows synced. New test
+  `tran_tstep_zero_default` (#21); the zero case of
+  `tran_validation_errors` replaced by a negative-Tstep case.
 - 2026-12-10 — S3 implementation landed (`.tran` transient analysis):
   new `rgspice-core/src/nonlinear/tran.rs` — the C/L state ring with
   per-timepoint rotation, trapezoidal companion models (order 1/2),

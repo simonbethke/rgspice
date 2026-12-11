@@ -607,7 +607,7 @@ fn dot_statement(
                 ));
             }
             let (tstep, tstop) = (nums[0], nums[1]);
-            if tstep <= 0.0 {
+            if tstep < 0.0 {
                 return Err(Error::at(
                     "TSTEP is invalid, must be greater than zero.",
                     stmt.line,
@@ -619,6 +619,9 @@ fn dot_statement(
                     stmt.line,
                 ));
             }
+            // `Tstep = 0` is accepted as „not specified" (LTspice compat,
+            // divergence D10): substitute the internal default `Tstop/1000`.
+            let tstep = if tstep == 0.0 { tstop / 1000.0 } else { tstep };
             let tstart = if nums.len() > 2 { nums[2] } else { 0.0 };
             if tstart >= tstop {
                 return Err(Error::at(

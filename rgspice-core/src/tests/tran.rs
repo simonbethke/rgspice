@@ -2,7 +2,7 @@
 //! current time, `.ic` seeding, step control, validation and the shared time
 //! axis (docs `netlist-subset.md`, "S3 — required test cases").
 
-use super::common::{close, expect_err, nl, waveform_value};
+use super::common::{close, expect_err, nl, parsed, waveform_value};
 use crate::{simulate, SimulationResult};
 
 /// All samples of waveform `name` (panics with the available names).
@@ -389,9 +389,9 @@ fn tran_validation_errors() {
         "TSTOP is invalid, must be greater than zero.",
         Some(2),
     );
-    // Tstep <= 0.
+    // Tstep < 0 (Tstep = 0 is accepted — see `tran_tstep_zero_default`).
     expect_err(
-        "V1 1 0 5\n.tran 0 10u",
+        "V1 1 0 5\n.tran -1 10u",
         "TSTEP is invalid, must be greater than zero.",
         Some(2),
     );
@@ -740,4 +740,34 @@ fn tran_op_unchanged() {
     assert!((v2 - 0.6928).abs() <= 0.005, "v(2)={v2}");
     let id = waveform_value(&r, "i(D1)");
     assert!((id - 4.307e-3).abs() <= 5e-5, "i(D1)={id}");
+}
+
+/// #21 — `Tstep = 0` is accepted as „not specified" (LTspice compat,
+/// divergence D10): substituted with the internal default `Tstop/1000`.
+#[test]
+fn tran_tstep_zero_default() {
+    // Parse level: the deck `.tran 0 10u 5u` substitutes the default.
+    let c = parsed(".tran 0 10u 5u\nV1 1 0 5\nR1 1 2 1k\nC1 2 0 1u");
+    let tran = c.tran.expect("tran spec");
+    assert_eq!(tran.tstep, tran.tstop / 1000.0);
+    assert!(close(tran.tstart, 5e-6));
+    // Run level: the simulation completes; Tstart gating unchanged. The
+    // PULSE source (0 V at the t = 0 op) gives the RC step response like
+    // test #1 — a plain DC source would sit at its op point the whole run.
+    let r = simulate(&nl(&[
+        ".tran 0 10u 5u",
+        "V1 1 0 PULSE(0 5 0 1n 1n 1 10)",
+        "R1 1 2 1k",
+        "C1 2 0 1u",
+    ]))
+    .unwrap();
+    assert!(r.times[0] >= 5e-6, "first timepoint {}", r.times[0]);
+    // The substituted default produces a working run: v(2) follows the
+    // analytic RC step response (RC = 1 ms), like test #1.
+    let v2 = pts(&r, "v(2)");
+    assert!(r.times.len() > 1);
+    for (t, v) in r.times.iter().zip(v2) {
+        let analytic = 5.0 * (1.0 - (-t / 1e-3).exp());
+        assert!((v - analytic).abs() <= 1e-4, "t={t}: v(2)={v}");
+    }
 }

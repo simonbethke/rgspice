@@ -845,7 +845,9 @@ pub struct Circuit {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TranSpec {
     /// `Tstep` — the printed/output time step; also the C default for some
-    /// source-function parameters. Always > 0 (validated at parse).
+    /// source-function parameters. Always > 0: a deck `Tstep` of 0 is
+    /// substituted with `Tstop/1000` (divergence D10); negative values are
+    /// rejected at parse.
     pub tstep: f64,
     /// `Tstop` — the final simulation time. Always > 0 (validated).
     pub tstop: f64,

@@ -51,9 +51,11 @@ ever disagree, `netlist-subset.md` and the code win. Stage status and plan:
     (order 1 = backward Euler; no separate BE method, as in C), C/L
     companion models with state history, source functions (`PULSE`/`SINE`/
     `EXP`/`PWL`/`SFFM`/`AM`) evaluated at the current time, and `.ic`
-    initial conditions. Newton-only per step; `.op` and `.tran` are
-    mutually exclusive (one analysis per netlist). Full contract:
-    `netlist-subset.md`, "S3 — …" sections.
+    initial conditions. `Tstep = 0` is accepted as „not specified"
+    (LTspice compat; substituted with `Tstop/1000`, divergence D10).
+    Newton-only per step; `.op` and `.tran` are mutually exclusive (one
+    analysis per netlist). Full contract: `netlist-subset.md`, "S3 — …"
+    sections.
 - Not yet available: `.dc`, `.ac`, `.tf`, `.pz`, MOSFETs, `.measure`.
   Unsupported input fails with a **clear error** (section "Errors"), never
   silently.
@@ -218,7 +220,7 @@ i(R2) = 0.001
 | --- | --- |
 | `.title <text…>` | Echoed in `SimulationResult::title`. At most once. |
 | `.op` | The DC operating point. At most once, no arguments. Mutually exclusive with `.tran` (one analysis per netlist). |
-| `.tran Tstep Tstop [Tstart [Tmax]] [uic]` (S3) | Transient analysis. `Tstep`/`Tstop` required (Tstep first!); `Tstart` gates output only (simulation starts at t = 0); `Tmax` caps the step; `uic` (case-insensitive) skips the DC op and uses `.ic`/device `ic=` initial conditions. Exact validation messages: `netlist-subset.md`, "S3 — grammar and validation". |
+| `.tran Tstep Tstop [Tstart [Tmax]] [uic]` (S3) | Transient analysis. `Tstep`/`Tstop` required (Tstep first!); `Tstep = 0` is accepted as „not specified" (default `Tstop/1000`, divergence D10); `Tstart` gates output only (simulation starts at t = 0); `Tmax` caps the step; `uic` (case-insensitive) skips the DC op and uses `.ic`/device `ic=` initial conditions. Exact validation messages: `netlist-subset.md`, "S3 — grammar and validation". |
 | `.ic V(<node>) = <value> [V(<node2>) = <value2> …]` (S3) | Initial conditions (S3). Only the `V(<node>)` form; several pairs per line. Unknown node → warning `IC on non-existent node '<name>', ignored`, pair skipped. With `.tran`: pins the node in the pre-tran op (without `uic`) or seeds the C/L history (with `uic`, capacitor `ic=` wins). In an `.op`-only deck: accepted and **ignored**. |
 | `.options key=value …` | See below. |
 | `.param name=value …` | Parameter definitions (T1a, simple form): `name=value` pairs (whitespace and/or `;` separated), numeric + unit-suffix values, or expressions over other parameters (R6, resolved iteratively; unit suffixes plain-values only). A bare parameter name or `{param}` brace form (R3) at a value position (R/C/L/V/I values, gains, D/Q/S leading values, model/instance parameter values, `.options` values) is substituted. Last definition wins. Anywhere in the deck. Details: `netlist-subset.md`, "T1a — …" and "R6 — `.param` expressions". |
@@ -434,7 +436,7 @@ All failures return `Err(Error { message, line })`:
 | --- | --- |
 | no `.op`/`.tran` in netlist | `no analysis specified — only '.op' is supported` |
 | `.tran` with `Tstop <= 0` (S3) | `TSTOP is invalid, must be greater than zero.` |
-| `.tran` with `Tstep <= 0` (S3) | `TSTEP is invalid, must be greater than zero.` |
+| `.tran` with `Tstep < 0` (S3; `Tstep = 0` is accepted, divergence D10) | `TSTEP is invalid, must be greater than zero.` |
 | `.tran` with `Tstart >= Tstop` (S3) | `TSTART is invalid, must be less than TSTOP.` |
 | `.tran` with an unknown parameter token (S3, divergence D3: C warns+ignores) | `unknown parameter '<tok>' on '.tran'` |
 | `.tran` + `.op` in one deck, or two `.tran` lines (S3) | `'.op' and '.tran' are mutually exclusive (one analysis per netlist)` / `.tran given more than once` |

@@ -1127,6 +1127,76 @@ bound, release-only) so regressions are visible; existing `.op` results
 stay numerically identical via the exact-value `t3_expr_*`/LU/MNA
 tests (the bench prints, it does not assert values).
 
+## R19 — `.tran` Tstep=0 rejected (LTspice allows it) (decision + feature)
+
+**Status:** done (2026-12-11) — option (a), Tstep=0 accepted
+
+**Evidence:** webspice user report (2026-12-10): the browser `.tran` run
+of `webspice/Lumex.asc` (a working LTspice schematic) fails with
+`simulation: TSTEP is invalid, must be greater than zero. (line 1634)`.
+The schematic's directive (Lumex.asc:807) is `!.tran 0 5 4995m` —
+Tstep=0, Tstop=5, Tstart=4.995 s. (The `.inc MaxTubes.lib` of the same
+schematic is expanded inline by the companion generator, so the Tstep
+error is the only one.)
+
+**LTspice reference:** LTspice **accepts `Tstep = 0`**. LTspice help
+(“.TRAN — Perform a Nonlinear Transient Analysis"): syntax
+`.tran <Tstep> <Tstop> [Tstart [dTmax]] [modifiers]`; Tstep „is the
+plotting increment for the waveforms but is also used as an initial
+step-size guess. LTspice uses waveform compression, so this parameter is
+of little value and **can be omitted or set to zero**." And: „If Tstart
+or dTmax is specified, Tstep must be specified." — so `.tran 0 <Tstop>
+<Tstart>` is the **standard LTspice pattern** (zero placeholder +
+Tstart), exactly the Lumex form. Every LTspice schematic that saves data
+only near the end of the run (`Tstart > 0`) carries it.
+
+**C reference (checked 2026-12-10, `ngspice-ngspice/`):** ngspice
+rejects `Tstep <= 0` — `TRANsetParm`
+(`src/spicelib/analysis/transetp.c:32-39`, `TRAN_TSTEP`:
+`value->rValue <= 0.0` → `errMsg = "TSTEP is invalid, must be greater
+than zero."`, fallback `job->TRANstep = 1.0`, `E_PARMVAL`); `dot_tran`
+(`src/spicelib/parser/inp2dot.c:424-425`) routes tstep through
+`INPapName`, and the `GCA` macro
+(`src/include/ngspice/inpmacs.h:26-31`) attaches the error to the card.
+rgspice copies the check verbatim (`rgspice-core/src/parser/mod.rs:610-
+615`; `netlist-subset.md` „S3 — grammar and validation", row
+`Tstep <= 0`) — the rejection is C-faithful.
+
+**The divergence:** LTspice accepts `Tstep = 0`; ngspice — and therefore
+rgspice — rejects it. Real LTspice schematics use the
+`.tran 0 <Tstop> <Tstart>` pattern, so such decks fail in
+rgspice/webspice with a message that looks like a schematic error but is
+not one under LTspice semantics.
+
+**Options:**
+- (a) **Accept `Tstep = 0` as „not specified"** (LTspice compat): treat
+  0 like an absent Tstep and substitute an internal default (candidates:
+  `Tstop/1000` — a sane plotting increment — or ngspice's own fallback
+  `1.0`; the value feeds the initial step delta
+  `delta₀ = min(Tstop/100, Tstep)/10` and the break points in
+  `rgspice-core/src/nonlinear/tran.rs`, so the choice affects the time
+  grid only mildly, not the converged solution). Deliberate divergence
+  from C — requires a user decision (`AGENTS.md` „Boundaries"); contract
+  update in `netlist-subset.md` „S3 — grammar and validation" + a
+  divergence row, docs first.
+- (b) **Keep the rejection** (C-faithful, status quo) and record the
+  divergence; the companion documents the workaround (rewrite
+  `.tran 0 <Tstop> <Tstart>` as `.tran <Tstop/1000> <Tstop> <Tstart>`).
+
+**Decision (2026-12-11, user):** option (a) — accept `Tstep = 0` as
+„not specified" and substitute the internal default `Tstop/1000` (the
+first candidate of this entry). Implemented in `rgspice-core/src/parser/mod.rs`:
+the substitution runs after the negative-Tstep and Tstop checks, so a
+negative `Tstep` keeps the C message `TSTEP is invalid, must be greater
+than zero.` Divergence D10 recorded in `netlist-subset.md` "S3 —
+divergences"; grammar/validation table and test table updated; `spec.md`
+`.tran` rows synced. Test `tran_tstep_zero_default` (#21); the zero case
+of `tran_validation_errors` replaced by a negative-Tstep case.
+
+**Tests (if (a)):** failing test first: `.tran 0 5 4.995` parses and
+runs (result with time stamps, Tstart gating unchanged); negative Tstep
+still errors; existing `.tran` validation tests unchanged.
+
 ## Suggested ordering
 
 0. ~~R8 (JFET support)~~ — done 2026-12-05 (level-1 scope, decisions
@@ -1157,3 +1227,6 @@ tests (the bench prints, it does not assert values).
     (Jacobian cache + flat matrix + bench harness; real-Lumex
     re-measure 44.9 ms, target met; KLU deferred to a `.tran`-gated
     decision — see the R18 entry).
+13. R19 (decision: `.tran` Tstep=0 — LTspice allows it, ngspice/rgspice
+    reject it; option (a) accept as „not specified" vs. (b) keep +
+    document the divergence; blocks LTspice decks with `Tstart > 0`).

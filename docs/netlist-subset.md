@@ -2981,7 +2981,8 @@ pointer below and the corrected PULSE argument list in "Functional sources
 | condition | message (exact) | C reference |
 | --- | --- | --- |
 | fewer than two numeric arguments | `'.tran' requires at least two arguments (Tstep Tstop)` | C: `INPgetValue` syntax error (`inp2dot.c:424-427`) |
-| `Tstep <= 0` | `TSTEP is invalid, must be greater than zero.` | `transetp.c:34` |
+| `Tstep < 0` | `TSTEP is invalid, must be greater than zero.` | `transetp.c:34` |
+| `Tstep = 0` | accepted — substituted with the internal default `Tstop/1000` | deliberate divergence D10 (C rejects `Tstep <= 0`: `transetp.c:34`) |
 | `Tstop <= 0` | `TSTOP is invalid, must be greater than zero.` | `transetp.c:26` |
 | `Tstart >= Tstop` | `TSTART is invalid, must be less than TSTOP.` | `transetp.c:42` |
 | `Tmax` | **no validation** — any value accepted | `transetp.c:48-49` |
@@ -3409,6 +3410,15 @@ first timepoint without a check):
   (truncation control partially compensates). Source breakpoints are a
   follow-up (like D7's pairwise `K` stamps).
 
+- **D10 — `.tran` Tstep=0 accepted**: LTspice accepts `Tstep = 0` as
+  „not specified" — `.tran 0 <Tstop> <Tstart>` is the standard LTspice
+  pattern for decks that only dump data near the end of the run. C
+  rejects it (`transetp.c:34`). rgspice substitutes the internal default
+  `Tstep = Tstop/1000` (a sane plotting increment). The substituted
+  value only affects the time grid (the initial step guess `delta₀` and
+  the breakpoint `set_break(tstep)`), not the converged solution.
+  Negative `Tstep` still errors as in C.
+
 ### S3 — required test cases
 
 All in `rgspice-core` (`.tran` analyses), except where noted:
@@ -3425,7 +3435,7 @@ All in `rgspice-core` (`.tran` analyses), except where noted:
 | 8 | `tran_lc_oscillation` | `V1 1 0 PULSE(0 10 0 1n 1n 5u 10u)`; `L 1 2 1m`; `C 2 0 1u`; `.tran 1u 100u` | the free LC rings at `1/(2π√(LC)) ≈ 5.03 kHz` (period ≈ 199 µs, so the 100 µs run covers about half a period): `v(2)` and `i(L1)` bounded (no blow-up), `i(L1)` reverses and `v(2)` turns over at a local max > 1 V, and `½L·iL² + ½C·v2²` is conserved **in the isolated inter-pulse window** (5.5 µs…9.5 µs, source off, L/C a parallel loop) — the repeating train keeps injecting energy, so a whole-run check is meaningless |
 | 9 | `tran_tstart_gates_output` | RC + `.tran 1u 10u 5u` | `times[0] >= 5u`; the pre-tstart steps are computed (the final values reflect the full 0..10u evolution) |
 | 10 | `tran_tmax_limits_step` | RC + `.tran 1u 10u 0 100n` | every `times` delta `<= 100n·(1+eps)` |
-| 11 | `tran_validation_errors` | four decks: `Tstop <= 0`, `Tstep <= 0`, `Tstart >= Tstop`, `Tmax` negative | the exact error messages of the validation table; `Tmax` negative accepted (no validation) |
+| 11 | `tran_validation_errors` | four decks: `Tstop <= 0`, `Tstep < 0`, `Tstart >= Tstop`, `Tmax` negative | the exact error messages of the validation table; `Tmax` negative accepted (no validation) |
 | 12 | `tran_op_tran_mutex` | deck with `.op` and `.tran`; deck with two `.tran` | `'.op' and '.tran' are mutually exclusive (one analysis per netlist)` / `.tran given more than once` |
 | 13 | `tran_options_itl4_maxord` | `.options itl4=50 maxord=1` + RC + `.tran` | runs (order 1); `maxord=0` → warning + clamp to 1; `maxord=9` → warning + clamp to 6 |
 | 14 | `tran_timestep_too_small` | a deck that cannot converge (e.g. a loop of ideal voltage sources with a capacitor forced by `.ic`… — or a `Timestep too small` trigger verified by construction) | error `timestep too small during '.tran' — …` (exact message per D8) |
@@ -3435,3 +3445,4 @@ All in `rgspice-core` (`.tran` analyses), except where noted:
 | 18 | `tran_nonlinear_diode_rc` | diode clamp: `V1 1 0 PULSE(0 5 0 1n 1n 1u 2u)`; `R 1 2 100`; `D 2 0 DM`; RC to 2; `.tran` | diode conducts on the pulses; `v(2)` clamped near the diode drop (peak 0.55…0.95 V); no truncation contribution (D1) — the step control still runs (C/L present). The 1 ns edges are not resolved (D9): the step straddles the fall corner and the trapezoid rings on the R·C = 10 ns node, a bounded decaying undershoot (~−0.25 V on the first fall); the test bounds `|v(2)| < 2` and asserts `v(2)` settles back to ~0 between pulses |
 | 19 | `tran_times_axis_shared` | any `.tran` deck with ≥ 2 waveforms | `times.len() == v(x).points.len() == i(R1).points.len()`; `times` strictly increasing |
 | 20 | `tran_op_unchanged` | existing S1/S2 `.op` decks (incl. functional sources) | byte-identical results to the pre-S3 outputs (regression guard) |
+| 21 | `tran_tstep_zero_default` | RC + `.tran 0 10u 5u` | parse substitutes `tstep == tstop/1000` exactly; the run completes; `times[0] >= 5u` (Tstart gating unchanged); `v(2)` follows the analytic RC curve (the default produces a working run) |
